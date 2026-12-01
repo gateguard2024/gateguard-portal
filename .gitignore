@@ -42,3 +42,6 @@ yarn-error.log*
 
 # FUSE mount leftovers (created when an open file is deleted on a mounted folder)
 .fuse_hidden*
+
+# scratch files waiting to be deleted (never deploy)
+_to_delete/
