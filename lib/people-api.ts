@@ -16,13 +16,22 @@
  */
 import { NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase'
-import { ensurePeopleFromAppAccess, importSitePeople, syncSitePeople, type CsvPerson } from '@/lib/site-people-sync'
+import { PHOTO_BUCKET } from '@/lib/move-in'
+import { assignBrivoFob, assignBrivoPin, assignBrivoUserToGroup, createBrivoUser, getSiteBrivoToken, listBrivoGroups } from '@/lib/brivo'
+import { addSitePerson, ensurePeopleFromAppAccess, importSitePeople, syncSitePeople, type CsvPerson } from '@/lib/site-people-sync'
 import { MAX_PER_SEND, autoInviteNewPeople, cancelInvites, getInviteSettings, inviteLog, planInvites, saveInviteSettings, sendInvites, textInvite } from '@/lib/people-invites'
 
 
 export async function peopleGET(siteId: string, sp: URLSearchParams) {
   const db = createServiceClient()
   await ensurePeopleFromAppAccess(siteId).catch(() => 0) // move-in / pass people show up too
+  if (sp.get('view') === 'brivo_groups') {
+    try {
+      const t = await getSiteBrivoToken(siteId)
+      const groups = (await listBrivoGroups(t.token, t.apiKey, t.brivoSiteId)).sort((a, b) => a.name.localeCompare(b.name))
+      return NextResponse.json({ groups })
+    } catch (e) { return NextResponse.json({ groups: [], error: e instanceof Error ? e.message : 'Brivo unavailable' }) }
+  }
   if (sp.get('view') === 'invites') {
     return NextResponse.json({ settings: await getInviteSettings(siteId), log: await inviteLog(siteId), max_per_send: MAX_PER_SEND })
   }
@@ -117,6 +126,68 @@ export async function peoplePOST(siteId: string, body: Record<string, any>, acto
   if (body.action === 'do_not_invite' && ids?.length) {
     const { error } = await createServiceClient().from('residents').update({ do_not_invite: body.value === true }).eq('site_id', siteId).in('id', ids)
     return error ? NextResponse.json({ error: error.message }, { status: 500 }) : NextResponse.json({ ok: true })
+  }
+  // "+ Add person": one person, then (if asked) their invite email — they're named on the form, so no preview.
+  if (body.action === 'add') {
+    const r = await addSitePerson(siteId, body.person ?? {})
+    if (!r.ok) return NextResponse.json({ error: r.error }, { status: 400 })
+    const db = createServiceClient()
+    const notes: string[] = []
+
+    // Photo (JPEG data URL from the form, resized in the browser) → private resident-photos bucket.
+    const photo = typeof body.photo === 'string' ? body.photo : ''
+    const m = /^data:image\/(jpeg|png);base64,([A-Za-z0-9+/=]+)$/.exec(photo)
+    if (m && m[2].length < 2_000_000) {
+      const path = `${siteId}/person-${r.id}.jpg`
+      const { error } = await db.storage.from(PHOTO_BUCKET).upload(path, Buffer.from(m[2], 'base64'), { contentType: `image/${m[1]}`, upsert: true })
+      if (error) notes.push(`Photo not saved (${error.message}).`)
+      else await db.from('residents').update({ photo_path: path }).eq('id', r.id)
+    }
+
+    // Brivo (fobs, PINs, door groups) — only when the form asks for it. Passes never go to Brivo.
+    const bv = body.brivo as { groups?: string[]; pin?: string; fob?: string } | undefined
+    if (bv && ((bv.groups?.length ?? 0) > 0 || bv.pin || bv.fob)) {
+      try {
+        if (bv.pin && !/^\d{4,8}$/.test(String(bv.pin))) throw new Error('The gate PIN must be 4 to 8 digits.')
+        const t = await getSiteBrivoToken(siteId)
+        const allowed = new Set((await listBrivoGroups(t.token, t.apiKey, t.brivoSiteId)).map((g) => String(g.id)))
+        const groups = (bv.groups ?? []).map(String).filter((g) => allowed.has(g))
+        const p = body.person ?? {}
+        const { data: cur } = await db.from('residents').select('brivo_user_id').eq('id', r.id).maybeSingle()
+        let brivoId = cur?.brivo_user_id ? String(cur.brivo_user_id) : ''
+        if (!brivoId) {
+          brivoId = (await createBrivoUser(t.token, t.apiKey, {
+            firstName: String(p.first_name ?? '').trim(), lastName: String(p.last_name ?? '').trim() || '-',
+            email: p.email ? String(p.email).trim().toLowerCase() : null, phone: p.phone ? String(p.phone).trim() : null,
+            externalId: p.unit ? String(p.unit).trim() : null, groupId: groups[0] ?? null,
+          })).id
+          await db.from('residents').update({ brivo_user_id: brivoId, brivo_groups: [] }).eq('id', r.id)
+        }
+        for (const g of groups.slice(brivoId && cur?.brivo_user_id ? 0 : 1)) await assignBrivoUserToGroup(t.token, t.apiKey, g, brivoId).catch(() => null)
+        if (bv.pin) await assignBrivoPin(t.token, t.apiKey, brivoId, String(bv.pin))
+        if (bv.fob) await assignBrivoFob(t.token, t.apiKey, brivoId, String(bv.fob))
+        notes.push(`Added in Brivo${groups.length ? ` (${groups.length} group${groups.length === 1 ? '' : 's'})` : ''}${bv.pin ? ', PIN set' : ''}${bv.fob ? ', fob added' : ''}.`)
+        await db.from('site_events').insert({ site_id: siteId, event_type: 'app_access', event_source: 'nexus', title: `Added in Brivo: ${p.first_name ?? ''} ${p.last_name ?? ''}`.trim(), summary: `By ${user.name}` }).then(() => null, () => null)
+      } catch (e) {
+        notes.push(`Brivo: ${e instanceof Error ? e.message : 'failed'}`)
+      }
+    }
+    let invited = false
+    let inviteError: string | null = null
+    if (body.invite === true) {
+      const settings = await getInviteSettings(siteId)
+      if (settings.mode === 'off') inviteError = 'Invites are Off for this property, so no email was sent.'
+      else {
+        const plan = await planInvites(siteId, [r.id], { resend: false })
+        if (!plan.send.length) inviteError = plan.skipped[0] ? `Not invited: ${plan.skipped[0].reason.replace(/_/g, ' ')}.` : 'Not invited.'
+        else {
+          const sent = await sendInvites(siteId, plan.send, { by: user.id, baseUrl: origin })
+          invited = sent.sent > 0
+          if (!invited) inviteError = sent.failed[0]?.error ?? 'The invite email didn’t send.'
+        }
+      }
+    }
+    return NextResponse.json({ ok: true, id: r.id, updated: r.updated, invited, invite_error: inviteError, notes })
   }
   if (body.action === 'import') {
     const people: CsvPerson[] = Array.isArray(body.people) ? body.people : []

@@ -200,3 +200,36 @@ export async function ensurePeopleFromAppAccess(siteId: string): Promise<number>
   if (error) console.error('[people] from app access', siteId, error.message)
   return error ? 0 : rows.length
 }
+
+export interface NewPerson {
+  first_name: string; last_name?: string; email?: string | null; phone?: string | null; unit?: string | null
+  type?: string; starts_on?: string | null; ends_on?: string | null
+}
+
+/** Add (or update, matched by email) one person at this property — the "+ Add person" form. Never emails. */
+export async function addSitePerson(siteId: string, p: NewPerson): Promise<{ ok: true; id: string; updated: boolean } | { ok: false; error: string }> {
+  const db = createServiceClient()
+  const first = (p.first_name ?? '').trim(), last = (p.last_name ?? '').trim()
+  if (!first) return { ok: false, error: 'Enter a first name.' }
+  const email = (p.email ?? '').trim().toLowerCase() || null
+  if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return { ok: false, error: 'That email doesn’t look right.' }
+  const types: PersonType[] = ['resident', 'household', 'staff', 'vendor', 'short_term', 'other']
+  const type = (types as string[]).includes(p.type ?? '') ? (p.type as PersonType) : 'resident'
+  const unit = (p.unit ?? '').trim() || null
+  if ((type === 'resident' || type === 'household') && !unit) return { ok: false, error: 'Residents need a unit.' }
+  const date = (v?: string | null) => (v && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null)
+  const orgId = await siteOrgId(siteId)
+  if (!orgId) return { ok: false, error: 'This property has no owning organization set.' }
+  const row = {
+    org_id: orgId, site_id: siteId, first_name: first, last_name: last, email, phone: (p.phone ?? '').trim() || null,
+    unit_number: unit, person_type: type, source: 'portal', starts_on: date(p.starts_on), ends_on: date(p.ends_on),
+    needs_attention: email ? null : 'no_email', active: true, do_not_invite: false, updated_at: new Date().toISOString(),
+  }
+  const match = email ? (await db.from('residents').select('id').eq('site_id', siteId).eq('email', email).limit(1).maybeSingle()).data : null
+  if (match) {
+    const { error } = await db.from('residents').update(row).eq('id', match.id)
+    return error ? { ok: false, error: error.message } : { ok: true, id: match.id, updated: true }
+  }
+  const { data, error } = await db.from('residents').insert(row).select('id').single()
+  return error || !data ? { ok: false, error: error?.message ?? 'Couldn’t add them.' } : { ok: true, id: data.id, updated: false }
+}

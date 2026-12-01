@@ -7,7 +7,7 @@
  * see a preview + count, then confirm. Log = move_in_invites.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { type Any, Card, MUTED, Note, Sheet, fmtWhen, getJson, send, type SiteCtx } from './shared'
+import { type Any, Card, Field, MUTED, Note, Sheet, fmtWhen, getJson, send, type SiteCtx } from './shared'
 
 const TYPE_LABEL: Record<string, string> = { resident: 'Resident', household: 'Household', staff: 'Staff', vendor: 'Vendor', short_term: 'Short-term', guest: 'Guest', other: 'Other' }
 const SKIP: Record<string, string> = { no_email: 'no email', do_not_invite: 'marked don’t invite', type_off: 'type not invited at this property', already_invited: 'already invited', has_app: 'already has the app', inactive: 'no longer here' }
@@ -51,6 +51,56 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
   const [sel, setSel] = useState<Set<string>>(new Set())
   const [preview, setPreview] = useState<(Any & { ids?: string[]; resend?: boolean }) | null>(null)
   const [showLog, setShowLog] = useState(false)
+  const blank = { type: 'resident', first_name: '', last_name: '', email: '', phone: '', unit: '', starts_on: '', ends_on: '', invite: true, photo: '', brivo: false, groups: [] as string[], pin: '', fob: '' }
+  const [adding, setAdding] = useState<typeof blank | null>(null)
+  const [bGroups, setBGroups] = useState<{ id: string; name: string }[] | null>(null)
+  const [gq, setGq] = useState('')
+  const photoRef = useRef<HTMLInputElement>(null)
+  const camRef = useRef<HTMLInputElement>(null)
+
+  async function loadGroups() {
+    if (bGroups) return
+    const r = await getJson(`${api}/people?view=brivo_groups`)
+    setBGroups(Array.isArray(r.data.groups) ? r.data.groups : [])
+  }
+  // Photo → 640 px JPEG in the browser (small upload, same as move-in).
+  async function pickPhoto(file: File) {
+    const url = URL.createObjectURL(file)
+    const img = new Image()
+    await new Promise((ok, bad) => { img.onload = ok; img.onerror = bad; img.src = url }).catch(() => null)
+    const side = Math.min(img.width, img.height)
+    if (!side) { notify('That picture couldn’t be read.', false); return }
+    const c = document.createElement('canvas'); c.width = 640; c.height = 640
+    c.getContext('2d')!.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 640, 640)
+    URL.revokeObjectURL(url)
+    setAdding((a) => (a ? { ...a, photo: c.toDataURL('image/jpeg', 0.85) } : a))
+  }
+  // Typing a unit ticks that unit's Brivo groups ("Unit 1247 – …").
+  function setUnit(unit: string) {
+    setAdding((a) => {
+      if (!a) return a
+      const unitGroups = (bGroups ?? []).filter((g) => unit.trim() && new RegExp(`\\bunit\\s*0*${unit.trim().replace(/^0+/, '').replace(/[^\w]/g, '')}\\b`, 'i').test(g.name)).map((g) => g.id)
+      const others = a.groups.filter((id) => !/\bunit\s*\d/i.test((bGroups ?? []).find((g) => g.id === id)?.name ?? ''))
+      return { ...a, unit, groups: a.brivo ? Array.from(new Set([...others, ...unitGroups])) : a.groups }
+    })
+  }
+
+  async function addPerson() {
+    if (!adding) return
+    setBusy(true)
+    const { invite, photo, brivo, groups, pin, fob, ...person } = adding
+    const r = await send(`${api}/people`, 'POST', {
+      action: 'add', person, invite: invite && !!person.email, photo: photo || null,
+      brivo: brivo ? { groups, pin: pin || undefined, fob: fob || undefined } : undefined,
+    })
+    setBusy(false)
+    const d = r.data as Any
+    if (!r.ok) { notify(d.error ?? 'Couldn’t add them.', false); return }
+    const extra = (d.notes as string[] | undefined)?.join(' ') ?? ''
+    notify(`${person.first_name} ${d.updated ? 'updated' : 'added'}${d.invited ? ' and invited — the setup email is on its way.' : d.invite_error ? `. ${d.invite_error}` : '. No email sent.'}${extra ? ` ${extra}` : ''}`, !d.invite_error && !/Brivo:|not saved/.test(extra))
+    setAdding(null)
+    void load(); void loadInv()
+  }
 
   const loadInv = useCallback(async () => {
     const r = await getJson(`${api}/people?view=invites`)
@@ -145,8 +195,9 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
   return (
     <Card title={`People in Nexus${c.total ? ` (${c.total})` : ''}`} sub={sub}
       right={<div style={{ display: 'flex', gap: 8 }}>
+        <button type="button" className="sy-b pri sm" disabled={busy} onClick={() => { setAdding({ ...blank }); void loadGroups() }}>+ Add person</button>
         <button type="button" className="sy-b line sm" disabled={busy} onClick={() => fileRef.current?.click()}>Upload CSV</button>
-        <button type="button" className="sy-b pri sm" disabled={busy} onClick={() => void sync()}>{busy ? 'Working…' : 'Sync from Brivo'}</button>
+        <button type="button" className="sy-b line sm" disabled={busy} onClick={() => void sync()}>{busy ? 'Working…' : 'Sync from Brivo'}</button>
       </div>}>
       <input ref={fileRef} type="file" accept=".csv,text/csv" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void upload(f) }} />
       <div style={{ fontSize: 12.5, color: MUTED, marginBottom: 10 }}>
@@ -230,6 +281,92 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
           </div>
         ))}
       {shown.length === 300 && <div style={{ fontSize: 12.5, color: MUTED, marginTop: 6 }}>Showing the first 300 — search to narrow.</div>}
+      {adding && (
+        <Sheet title="Add a person" sub="Profile, access and credentials in one place. Their GateGuard key turns on when they finish the setup email." onClose={() => setAdding(null)} locked={busy} width={640}>
+          <div style={{ display: 'grid', gap: 18 }}>
+            {/* Profile */}
+            <section style={{ display: 'grid', gap: 10 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, letterSpacing: 1, color: MUTED }}>PROFILE</div>
+              <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
+                <div style={{ width: 72, height: 72, borderRadius: 36, background: '#EEF1F5', overflow: 'hidden', display: 'grid', placeItems: 'center', flex: 'none', color: MUTED, fontSize: 12 }}>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  {adding.photo ? <img src={adding.photo} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : 'Photo'}
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button type="button" className="sy-b line sm" onClick={() => photoRef.current?.click()}>Upload photo</button>
+                  <button type="button" className="sy-b line sm" onClick={() => camRef.current?.click()}>Take photo</button>
+                  {adding.photo && <button type="button" className="sy-b line sm" onClick={() => setAdding({ ...adding, photo: '' })}>Remove</button>}
+                </div>
+                <input ref={photoRef} type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void pickPhoto(f) }} />
+                <input ref={camRef} type="file" accept="image/*" capture="user" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void pickPhoto(f) }} />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <Field label="First name *"><input className="sy-in" value={adding.first_name} onChange={(e) => setAdding({ ...adding, first_name: e.target.value })} /></Field>
+                <Field label="Last name"><input className="sy-in" value={adding.last_name} onChange={(e) => setAdding({ ...adding, last_name: e.target.value })} /></Field>
+                <Field label="Email (their app sign-in)"><input className="sy-in" type="email" value={adding.email} onChange={(e) => setAdding({ ...adding, email: e.target.value })} /></Field>
+                <Field label="Mobile"><input className="sy-in" type="tel" value={adding.phone} onChange={(e) => setAdding({ ...adding, phone: e.target.value })} /></Field>
+              </div>
+            </section>
+
+            {/* Access */}
+            <section style={{ display: 'grid', gap: 10 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, letterSpacing: 1, color: MUTED }}>ACCESS</div>
+              <div className="sy-chips">
+                {(['resident', 'household', 'staff', 'vendor', 'short_term'] as const).map((t) => <button key={t} type="button" className="sy-chip" aria-pressed={adding.type === t} onClick={() => setAdding({ ...adding, type: t })}>{TYPE_LABEL[t]}</button>)}
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+                <Field label={adding.type === 'resident' || adding.type === 'household' ? 'Unit *' : 'Unit'}><input className="sy-in" value={adding.unit} onChange={(e) => setUnit(e.target.value)} /></Field>
+                <Field label={adding.type === 'resident' || adding.type === 'household' ? 'Move-in' : 'Starts'}><input className="sy-in" type="date" value={adding.starts_on} onChange={(e) => setAdding({ ...adding, starts_on: e.target.value })} /></Field>
+                <Field label={adding.type === 'resident' || adding.type === 'household' ? 'Lease end' : 'Ends'}><input className="sy-in" type="date" value={adding.ends_on} min={adding.starts_on || undefined} onChange={(e) => setAdding({ ...adding, ends_on: e.target.value })} /></Field>
+              </div>
+              <div style={{ fontSize: 12.5, color: MUTED }}>In the app they get the doors ticked for {TYPE_LABEL[adding.type]} in “Who can open what”.</div>
+            </section>
+
+            {/* Credentials */}
+            <section style={{ display: 'grid', gap: 10 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, letterSpacing: 1, color: MUTED }}>CREDENTIALS</div>
+              <label style={{ display: 'flex', gap: 10, alignItems: 'flex-start', fontSize: 13.5, cursor: adding.email ? 'pointer' : 'default', opacity: adding.email ? 1 : 0.6 }}>
+                <input type="checkbox" checked={adding.invite && !!adding.email} disabled={!adding.email} onChange={(e) => setAdding({ ...adding, invite: e.target.checked })} style={{ marginTop: 3 }} />
+                <span><b style={{ fontWeight: 600 }}>GateGuard Access app</b> — send the setup email now{adding.email ? '' : ' (needs an email)'}<br /><span style={{ color: MUTED, fontSize: 12.5 }}>Their phone becomes their key when they finish setup.</span></span>
+              </label>
+              {inv?.settings.mode === 'off' && <Note tone="orange">App invites are Off for this property — they’ll be added without an email.</Note>}
+              <label style={{ display: 'flex', gap: 10, alignItems: 'flex-start', fontSize: 13.5, cursor: 'pointer' }}>
+                <input type="checkbox" checked={adding.brivo} onChange={(e) => { const on = e.target.checked; setAdding({ ...adding, brivo: on }); if (on) { void loadGroups(); setTimeout(() => setUnit(adding.unit), 0) } }} style={{ marginTop: 3 }} />
+                <span><b style={{ fontWeight: 600 }}>Fob or PIN (Brivo)</b> — also create them in Brivo<br /><span style={{ color: MUTED, fontSize: 12.5 }}>For a key fob or keypad PIN. The groups decide which doors the fob/PIN opens.</span></span>
+              </label>
+              {adding.brivo && (
+                <div style={{ display: 'grid', gap: 10, paddingLeft: 26 }}>
+                  <div>
+                    <div className="sy-lbl" style={{ marginBottom: 4 }}>Brivo groups ({adding.groups.length} picked)</div>
+                    <input className="sy-in" placeholder="Search groups" value={gq} onChange={(e) => setGq(e.target.value)} style={{ marginBottom: 6 }} />
+                    <div style={{ maxHeight: 170, overflow: 'auto', border: '1px solid rgba(0,0,0,0.1)', borderRadius: 10, padding: '4px 10px' }}>
+                      {bGroups === null ? <div className="sy-empty">Loading groups…</div> : bGroups.length === 0 ? <div className="sy-empty">No Brivo groups found.</div> :
+                        [...bGroups].sort((x, y) => Number(adding.groups.includes(y.id)) - Number(adding.groups.includes(x.id)))
+                          .filter((g) => !gq.trim() || g.name.toLowerCase().includes(gq.trim().toLowerCase())).slice(0, 80).map((g) => (
+                          <label key={g.id} style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '4px 0', fontSize: 13, cursor: 'pointer' }}>
+                            <input type="checkbox" checked={adding.groups.includes(g.id)} onChange={(e) => setAdding({ ...adding, groups: e.target.checked ? [...adding.groups, g.id] : adding.groups.filter((x) => x !== g.id) })} />
+                            {g.name}
+                          </label>
+                        ))}
+                    </div>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <Field label="Gate PIN (4–8 digits)"><input className="sy-in" inputMode="numeric" autoComplete="off" value={adding.pin} onChange={(e) => setAdding({ ...adding, pin: e.target.value.replace(/\D/g, '').slice(0, 8) })} /></Field>
+                    <Field label="Fob number"><input className="sy-in" value={adding.fob} onChange={(e) => setAdding({ ...adding, fob: e.target.value.trim() })} /></Field>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="sy-b line" disabled={busy} onClick={() => setAdding(null)}>Cancel</button>
+              <button type="button" className="sy-b pri" disabled={busy || !adding.first_name.trim() || ((adding.type === 'resident' || adding.type === 'household') && !adding.unit.trim()) || (adding.brivo && !!adding.pin && adding.pin.length < 4)} onClick={() => void addPerson()}>
+                {busy ? 'Saving…' : adding.invite && adding.email && inv?.settings.mode !== 'off' ? 'Add & send invite' : 'Add person'}
+              </button>
+            </div>
+          </div>
+        </Sheet>
+      )}
       {preview && (
         <Sheet title={preview.count ? `Email ${preview.count} ${preview.count === 1 ? 'person' : 'people'}?` : 'Nobody to invite'} sub="Check the list. Nothing is sent until you press Send." onClose={() => setPreview(null)} locked={busy}>
           {preview.over_limit && <Note tone="orange">More people qualify — this sends to the first {preview.count}. Run it again for the rest.</Note>}
