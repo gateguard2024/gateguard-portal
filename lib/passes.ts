@@ -200,6 +200,21 @@ export async function cancelPass(siteId: string, passId: string, by: string, onl
   return { ok: true }
 }
 
+/** A property "in the portal" (any door switched In app) no longer uses Brivo Mobile Passes — decided 2026-12-01. */
+export async function usesGateGuardPasses(siteId: string): Promise<boolean> {
+  if (!siteId) return false
+  const { count } = await db().from('site_openings').select('id', { count: 'exact', head: true }).eq('site_id', siteId).eq('active', true).eq('in_resident_app', true)
+  return (count ?? 0) > 0
+}
+
+/** Old "Visitor pass" buttons (Nexus, property portal) → a GateGuard guest pass at portal properties. */
+export async function legacyVisitorPass(siteId: string, b: { firstName?: string; lastName?: string; email?: string | null; from?: string | null; to?: string | null }, host: { userId: string; name: string }, baseUrl?: string) {
+  const start = b.from ? new Date(b.from) : new Date()
+  const end = b.to ? new Date(b.to) : new Date(start.getTime() + DAY)
+  return createPass({ siteId, type: 'guest', firstName: String(b.firstName ?? ''), lastName: String(b.lastName ?? ''), email: b.email ?? null,
+    startsAt: start.toISOString(), endsAt: end.toISOString(), baseUrl, host: { kind: 'staff', userId: host.userId, name: host.name } })
+}
+
 // ── GateGuard link pass ──────────────────────────────────────────────────────
 
 export interface PassDoor { id: string; name: string; brivo_door_id: string }
@@ -207,7 +222,7 @@ export interface PassDoor { id: string; name: string; brivo_door_id: string }
 /** Doors a link pass opens: guests → openings ticked for guests; short-term → every opening in the app. */
 export async function passDoors(siteId: string, type: string): Promise<PassDoor[]> {
   let q = db().from('site_openings').select('id, name, brivo_door_ids, sort').eq('site_id', siteId).eq('active', true).order('sort')
-  q = type === 'short_term' ? q.eq('in_resident_app', true) : q.eq('guest_access', true)
+  q = type === 'short_term' ? q.eq('in_resident_app', true).contains('app_types', ['short_term']) : q.eq('guest_access', true)
   const { data } = await q
   return (data ?? []).filter((o) => Array.isArray(o.brivo_door_ids) && o.brivo_door_ids.length)
     .map((o) => ({ id: String(o.id), name: String(o.name), brivo_door_id: String(o.brivo_door_ids[0]) }))

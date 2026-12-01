@@ -9,6 +9,7 @@ import { getCurrentUser } from '@/lib/current-user'
 import { canOperate } from '@/lib/system-access'
 import { getAllowedBrivoSite, getAllowedVaultBrivoSite } from '@/lib/brivo-scope'
 import { getOrgBrivoToken, getSiteBrivoToken, createBrivoUser, resendBrivoMobilePass } from '@/lib/brivo'
+import { legacyVisitorPass, usesGateGuardPasses } from '@/lib/passes'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -31,6 +32,11 @@ export async function POST(req: NextRequest) {
       const site = await getAllowedVaultBrivoSite(user, siteId)
       if (!site) return NextResponse.json({ error: 'That site is outside your access.' }, { status: 403 })
       if (!(await canOperate(user, siteId, 'door_users'))) return NextResponse.json({ error: 'You don’t have door-user access for this site.' }, { status: 403 })
+      // Portal properties: a GateGuard guest pass, never a Brivo Mobile Pass (decided 2026-12-01).
+      if (await usesGateGuardPasses(siteId)) {
+        const r = await legacyVisitorPass(siteId, { firstName, lastName, email, from: body.from ?? null, to: body.to ?? null }, { userId: user.id, name: user.name }, req.nextUrl.origin)
+        return r.ok ? NextResponse.json({ ok: true, gateguard_pass: r.id }) : NextResponse.json({ error: r.error }, { status: 400 })
+      }
       ;({ token, apiKey } = await getSiteBrivoToken(siteId))
     } else if (orgId) {
       const site = await getAllowedBrivoSite(user, orgId)

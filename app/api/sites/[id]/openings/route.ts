@@ -39,8 +39,11 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     ])
     if (assets.error) return NextResponse.json({ error: assets.error.message }, { status: 500 })
     // Resident app switches (migration 245). Read separately so openings keep working before 245 runs.
-    const flags = await db().from('site_openings').select('id, in_resident_app, guest_entrance').eq('site_id', params.id)
-    const app_flags = flags.error ? null : Object.fromEntries((flags.data ?? []).map((f) => [f.id, { in_resident_app: f.in_resident_app === true, guest_entrance: f.guest_entrance === true }]))
+    const flags = await db().from('site_openings').select('*').eq('site_id', params.id)
+    const app_flags = flags.error || !(flags.data ?? []).some((f) => 'in_resident_app' in f) ? null : Object.fromEntries((flags.data ?? []).map((f) => [f.id, {
+      in_resident_app: f.in_resident_app === true, guest_entrance: f.guest_entrance === true,
+      guest_access: f.guest_access === true, app_types: Array.isArray(f.app_types) ? f.app_types : null,
+    }]))
     return NextResponse.json({ openings, assets: assets.data ?? [], suggestions, can_setup: a.setup, needs_migration: false, app_flags })
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : 'Failed' }, { status: 500 })
@@ -55,6 +58,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
  *  remove   { opening_id }   — jobs point at it → hidden (history kept); none → deleted
  *  reorder  { ids: string[] }
  *  resident_app { opening_id, in_resident_app?, guest_entrance? }   — GateGuard Access switches (migration 245)
+ *  access { opening_id, app_types?: string[], guest_access?: boolean } — who can open it (migrations 249/250)
  *  move { opening_id, dir: 'up'|'down' }   — order of openings (also the order residents see in the app)
  */
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
@@ -81,7 +85,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   }
 
   const openingId = String(body.opening_id ?? '')
-  if (body.action === 'update' || body.action === 'remove' || body.action === 'resident_app' || body.action === 'move') {
+  if (body.action === 'update' || body.action === 'remove' || body.action === 'resident_app' || body.action === 'move' || body.action === 'access') {
     const { data: cur, error } = await db().from('site_openings').select('id').eq('id', openingId).eq('site_id', params.id).maybeSingle()
     if (error) return NextResponse.json({ error: /site_openings/.test(error.message) ? NEEDS_233 : error.message }, { status: 500 })
     if (!cur) return NextResponse.json({ error: 'Opening not found.' }, { status: 404 })
@@ -113,6 +117,16 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     if (typeof body.guest_entrance === 'boolean') upd.guest_entrance = body.guest_entrance
     const { error } = await db().from('site_openings').update(upd).eq('id', openingId).eq('site_id', params.id)
     if (error) return NextResponse.json({ error: /in_resident_app|guest_entrance/.test(error.message) ? 'Resident app switches need migration 245.' : error.message }, { status: 500 })
+    return NextResponse.json({ ok: true })
+  }
+
+  if (body.action === 'access') {
+    const upd: Record<string, unknown> = { updated_at: new Date().toISOString() }
+    const TYPES = ['resident', 'household', 'staff', 'vendor', 'short_term']
+    if (Array.isArray(body.app_types)) upd.app_types = (body.app_types as unknown[]).map(String).filter((t) => TYPES.includes(t))
+    if (typeof body.guest_access === 'boolean') upd.guest_access = body.guest_access
+    const { error } = await db().from('site_openings').update(upd).eq('id', openingId).eq('site_id', params.id)
+    if (error) return NextResponse.json({ error: /app_types|guest_access/.test(error.message) ? 'Needs migrations 249 and 250.' : error.message }, { status: 500 })
     return NextResponse.json({ ok: true })
   }
 

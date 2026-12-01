@@ -26,6 +26,7 @@ export interface AccessRow {
   unit_number: string | null
   brivo_user_id: string | null
   clerk_user_id: string | null
+  person_type?: string | null
 }
 
 export const db = () => createServiceClient()
@@ -105,15 +106,17 @@ export interface AppDoor {
   camera_ids: string[]
   guest_entrance: boolean
   sort_order: number
+  /** User types allowed to see/open it (migration 250). */
+  app_types: string[]
 }
 
 /**
  * Openings residents may see and open at a site (site_openings + migration 245 switches).
  * Secure default: none until staff switch them on in Systems → Setup → Openings.
  */
-export async function appDoors(siteId: string): Promise<AppDoor[]> {
+export async function appDoors(siteId: string, personType?: string): Promise<AppDoor[]> {
   const { data, error } = await db().from('site_openings')
-    .select('id, name, kind, brivo_door_ids, camera_ids, guest_entrance, sort')
+    .select('*')
     .eq('site_id', siteId).eq('active', true).eq('in_resident_app', true)
     .order('sort')
   if (error) { console.error('[mobile] app openings', siteId, error.message); return [] }
@@ -125,5 +128,15 @@ export async function appDoors(siteId: string): Promise<AppDoor[]> {
     camera_ids: Array.isArray(o.camera_ids) ? o.camera_ids.map(String) : [],
     guest_entrance: o.guest_entrance === true,
     sort_order: Number(o.sort ?? 0),
-  }))
+    app_types: Array.isArray(o.app_types) ? o.app_types.map(String) : ['resident', 'household', 'staff', 'vendor', 'short_term'],
+  })).filter((d) => !personType || d.app_types.includes(personType))
+}
+
+/** The signed-in person's user type at a site: their app access row (vendor/staff passes), else the
+ *  property's people list, else resident. Decides which doors they get (migration 250). */
+export async function personTypeAt(row: { site_id: string; email: string; person_type?: string | null }): Promise<string> {
+  if (row.person_type) return row.person_type
+  const { data } = await db().from('residents').select('person_type').eq('site_id', row.site_id).eq('email', row.email).eq('active', true).limit(1).maybeSingle()
+  const t = data?.person_type as string | undefined
+  return t && ['resident', 'household', 'staff', 'vendor', 'short_term'].includes(t) ? t : 'resident'
 }

@@ -7,7 +7,7 @@
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { unlockBrivoDoor } from '@/lib/brivo'
-import { appDoors, brivoStatus, getAccessRows, getMobileCaller, logOpen, siteDoors } from '@/lib/mobile-resident'
+import { appDoors, brivoStatus, getAccessRows, getMobileCaller, logOpen, siteDoors, personTypeAt } from '@/lib/mobile-resident'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -28,7 +28,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   }
 
   // Only doors the property switched on for the app — never the office or staff-only doors.
-  const allowed = (await appDoors(siteId)).find(a => String(a.door_id) === String(doorId))
+  const allowed = (await appDoors(siteId, await personTypeAt(row))).find(a => String(a.door_id) === String(doorId))
   if (!allowed) {
     await logOpen({ site_id: siteId, access_id: row.id, clerk_user_id: caller.userId, door_id: doorId, result: 'denied', detail: 'door not enabled for the app' })
     return NextResponse.json({ error: 'That door isn’t available in the app.' }, { status: 403 })

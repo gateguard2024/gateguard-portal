@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { verifyPortal } from '@/lib/portal-auth'
 import { getSiteBrivoToken, createBrivoUser, resendBrivoMobilePass, listBrivoSiteGroupIds } from '@/lib/brivo'
 import { getPortalManager } from '@/lib/portal-manager'
+import { legacyVisitorPass, usesGateGuardPasses } from '@/lib/passes'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -29,6 +30,12 @@ export async function POST(req: NextRequest, { params }: { params: { slug: strin
   const email = body.email ? String(body.email).trim() : null
   if (!firstName || !lastName) return NextResponse.json({ error: 'Guest first and last name are required.' }, { status: 400 })
   if (!email) return NextResponse.json({ error: 'A guest email is required to send the pass.' }, { status: 400 })
+
+  // Portal properties: a GateGuard guest pass, never a Brivo Mobile Pass (decided 2026-12-01).
+  if (await usesGateGuardPasses(siteId)) {
+    const r = await legacyVisitorPass(siteId, { firstName, lastName, email, from: body.from ?? null, to: body.to ?? null }, { userId: `pm:${manager.id}`, name: manager.name }, req.nextUrl.origin)
+    return r.ok ? NextResponse.json({ ok: true, gateguard_pass: r.id }) : NextResponse.json({ error: r.error }, { status: 400 })
+  }
 
   try {
     const { token, apiKey, brivoSiteId } = await getSiteBrivoToken(siteId)

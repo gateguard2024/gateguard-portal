@@ -9,6 +9,7 @@ import { useUser } from '@clerk/nextjs'
 import { type Any, Card, Dot, DOT, Field, GREEN, MUTED, Note, NotConnected, RED, Sheet, fmtWhen, getJson, send, type SiteCtx } from './shared'
 import { SitePeopleCard } from './SitePeopleCard'
 import { PassesCard } from './PassesCard'
+import { AccessGridCard } from './AccessGridCard'
 
 const nameOf = (u: Any) => (u.name ?? `${u.firstName ?? ''} ${u.lastName ?? ''}`).trim() || u.email || 'User'
 
@@ -21,6 +22,9 @@ export function PeopleTab({ ctx, onActivity, guestRequest }: { ctx: SiteCtx; onA
   const [creating, setCreating] = useState(false)
   const [guest, setGuest] = useState(false)
   const [card, setCard] = useState<string | null>(null)
+  // Portal property (a door is In app) = GateGuard passes, no Brivo Mobile Passes (decided 2026-12-01).
+  const [ggPasses, setGgPasses] = useState(false)
+  useEffect(() => { void getJson(`/api/sites/${siteId}/passes`).then((r) => setGgPasses(((r.data.doors ?? []) as Any[]).some((d) => d.in_app))) }, [siteId])
 
   const load = useCallback(async () => {
     const r = await getJson(`/api/brivo/users?site_id=${siteId}&groups=1`)
@@ -55,6 +59,7 @@ export function PeopleTab({ ctx, onActivity, guestRequest }: { ctx: SiteCtx; onA
   return (
     <div className="sy-stack">
       <SitePeopleCard ctx={ctx} />
+      <AccessGridCard ctx={ctx} />
       <PassesCard ctx={ctx} />
       <Card title={`Residents & admins${data?.users.length ? ` (${data.users.length})` : ''}`} sub="From Brivo. Tap a name for their card."
         right={data && !notConnected && !noAccess ? <div className="sy-acts"><button type="button" className="sy-b line sm" onClick={() => setGuest(true)}>Visitor pass</button><button type="button" className="sy-b pri sm" onClick={() => setCreating(true)}>New person</button></div> : undefined}>
@@ -73,7 +78,7 @@ export function PeopleTab({ ctx, onActivity, guestRequest }: { ctx: SiteCtx; onA
                     {off && <span className="sy-pill" style={{ marginLeft: 8, color: RED }}>Suspended</span>}
                     <div className="m">{[u.email ?? 'No email', u.phone, u.unitNumber ? `Unit ${u.unitNumber}` : null, (u.groupNames ?? []).slice(0, 2).join(', ')].filter(Boolean).join(' · ')}</div>
                   </div>
-                  <button type="button" className="sy-b line sm" onClick={() => act(u, 'resend-pass')} disabled={!!busy}>Send pass</button>
+                  {!ggPasses && <button type="button" className="sy-b line sm" onClick={() => act(u, 'resend-pass')} disabled={!!busy}>Send pass</button>}
                   <button type="button" className="sy-b line sm" onClick={() => act(u, 'suspend', { suspended: !off })} disabled={!!busy} style={{ color: off ? GREEN : RED }}>{off ? 'Reactivate' : 'Suspend'}</button>
                   <button type="button" className="sy-b line sm" onClick={() => setCard(String(u.id))}>Open</button>
                 </div>
@@ -84,7 +89,7 @@ export function PeopleTab({ ctx, onActivity, guestRequest }: { ctx: SiteCtx; onA
       </Card>
 
       {creating && data && <NewPerson ctx={ctx} groups={data.groups} onClose={() => setCreating(false)} onSaved={() => { setCreating(false); void load() }} />}
-      {guest && <VisitorPass ctx={ctx} groups={data?.groups ?? []} onClose={() => setGuest(false)} onSaved={() => { setGuest(false); void load() }} />}
+      {guest && <VisitorPass gg={ggPasses} ctx={ctx} groups={data?.groups ?? []} onClose={() => setGuest(false)} onSaved={() => { setGuest(false); void load() }} />}
       {card && data && <UserCard ctx={ctx} userId={card} listUser={data.users.find(u => String(u.id) === card)} groups={data.groups} onClose={() => setCard(null)} onChanged={() => void load()} onActivity={n => { setCard(null); onActivity(n) }} onRevokePass={u => act(u, 'revoke-pass')} />}
     </div>
   )
@@ -115,7 +120,7 @@ function NewPerson({ ctx, groups, onClose, onSaved }: { ctx: SiteCtx; groups: An
   )
 }
 
-function VisitorPass({ ctx, groups, onClose, onSaved }: { ctx: SiteCtx; groups: Any[]; onClose: () => void; onSaved: () => void }) {
+function VisitorPass({ ctx, groups, onClose, onSaved, gg }: { ctx: SiteCtx; groups: Any[]; onClose: () => void; onSaved: () => void; gg?: boolean }) {
   const [g, setG] = useState({ firstName: '', lastName: '', email: '', from: '', to: '', groupId: '' })
   const [busy, setBusy] = useState(false)
   async function issue() {
@@ -128,7 +133,7 @@ function VisitorPass({ ctx, groups, onClose, onSaved }: { ctx: SiteCtx; groups: 
     ctx.notify(`Visitor pass sent to ${g.firstName}.`); onSaved()
   }
   return (
-    <Sheet title="Visitor pass" sub="Emails a Brivo Mobile Pass that only works between these times." onClose={onClose} width={480}>
+    <Sheet title="Visitor pass" sub={gg ? 'Emails a GateGuard pass link that only works between these times. Opens the doors ticked for guests in Passes → Settings.' : 'Emails a Brivo Mobile Pass that only works between these times.'} onClose={onClose} width={480}>
       <div className="sy-grid2" style={{ gap: 10 }}>
         <Field label="First name"><input className="sy-in" value={g.firstName} onChange={e => setG({ ...g, firstName: e.target.value })} /></Field>
         <Field label="Last name"><input className="sy-in" value={g.lastName} onChange={e => setG({ ...g, lastName: e.target.value })} /></Field>
@@ -138,7 +143,7 @@ function VisitorPass({ ctx, groups, onClose, onSaved }: { ctx: SiteCtx; groups: 
         <Field label="From"><input className="sy-in" type="datetime-local" value={g.from} onChange={e => setG({ ...g, from: e.target.value })} /></Field>
         <Field label="Until"><input className="sy-in" type="datetime-local" value={g.to} onChange={e => setG({ ...g, to: e.target.value })} /></Field>
       </div>
-      <Field label="Access group (optional)"><select className="sy-in" value={g.groupId} onChange={e => setG({ ...g, groupId: e.target.value })}><option value="">Default</option>{groups.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+      {!gg && <Field label="Access group (optional)"><select className="sy-in" value={g.groupId} onChange={e => setG({ ...g, groupId: e.target.value })}><option value="">Default</option>{groups.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>}
       <button type="button" className="sy-b pri" onClick={issue} disabled={busy}>{busy ? 'Sending…' : 'Send visitor pass'}</button>
     </Sheet>
   )

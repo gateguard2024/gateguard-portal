@@ -6,7 +6,7 @@
  * guest entrances first. Cameras only on guest entrances (decided 2026-11-16).
  */
 import { NextResponse } from 'next/server'
-import { appDoors, brivoStatus, db, getAccessRows, getMobileCaller, siteDoors, tagResidentIfNew } from '@/lib/mobile-resident'
+import { appDoors, brivoStatus, db, getAccessRows, getMobileCaller, siteDoors, tagResidentIfNew, personTypeAt } from '@/lib/mobile-resident'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -34,7 +34,7 @@ export async function GET() {
         unit: row.unit_number,
       }
       try {
-        const allowed = await appDoors(row.site_id)
+        const allowed = await appDoors(row.site_id, await personTypeAt(row))
         if (allowed.length === 0) return { ...base, status: 'not_set_up' as const, doors: [] }
         const { brivo, doors } = await siteDoors(row.site_id)
         const status = await brivoStatus(row, brivo)
