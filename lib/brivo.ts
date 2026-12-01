@@ -607,8 +607,23 @@ export async function setBrivoUserSuspended(
   userId: string,
   suspended: boolean,
 ): Promise<{ success: true }> {
+  // Brivo wants the person's names on this call ("firstName and lastName are required", seen 2026-12-01).
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const cur: any = await getBrivoUser(token, apiKey, userId)
+  const names = { firstName: cur?.firstName || '-', lastName: cur?.lastName || '-' }
   const path = suspended ? `/users/${userId}/suspend` : `/users/${userId}/reactivate`
-  await brivoPost(token, apiKey, path, {})
+  let firstErr: unknown = null
+  try { await brivoPost(token, apiKey, path, names) } catch (e) { firstErr = e }
+  // Read back; if it didn't take, set the flag through the user update Brivo already accepts.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let now: any = await getBrivoUser(token, apiKey, userId).catch(() => null)
+  if (!now || Boolean(now.suspended) !== suspended) {
+    try { await brivoPut(token, apiKey, `/users/${userId}`, { ...names, suspended }) } catch { /* reported below */ }
+    now = await getBrivoUser(token, apiKey, userId).catch(() => null)
+  }
+  if (now && Boolean(now.suspended) !== suspended) {
+    throw firstErr instanceof Error ? firstErr : new Error(`Brivo didn’t ${suspended ? 'suspend' : 'reactivate'} this person.`)
+  }
   return { success: true }
 }
 
