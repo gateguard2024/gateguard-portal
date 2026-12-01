@@ -42,6 +42,22 @@ function strList(v: unknown, maxItems = 10): string[] {
   return Array.isArray(v) ? v.map(x => str(x, 60)).filter(Boolean).slice(0, maxItems) : []
 }
 
+// First-touch attribution captured by gateguard.co (utm tags from Metricool /
+// social links, referrer, landing page) → one readable line in the lead notes.
+function attributionLine(v: unknown): string | null {
+  if (!v || typeof v !== 'object') return null
+  const a = v as Record<string, unknown>
+  const utm = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term']
+    .map(k => (str(a[k], 120) ? `${k.replace('utm_', '')}=${str(a[k], 120)}` : null))
+    .filter(Boolean)
+  const parts = [
+    utm.length ? `Campaign: ${utm.join(', ')}` : null,
+    str(a.referrer, 300) ? `Referrer: ${str(a.referrer, 300)}` : null,
+    str(a.landing_page, 300) ? `Landing page: ${str(a.landing_page, 300)}` : null,
+  ].filter(Boolean)
+  return parts.length ? parts.join(' | ') : 'Source: direct visit (no campaign tag or referrer)'
+}
+
 export async function POST(req: NextRequest) {
   try {
     const key = process.env.WEBSITE_LEAD_KEY
@@ -106,6 +122,7 @@ export async function POST(req: NextRequest) {
         : null,
       kind === 'proposal' && solutions.length ? `Wants: ${solutions.join(', ')}` : null,
       str(body.message, 1000) ? `Message: ${str(body.message, 1000)}` : null,
+      attributionLine(body.attribution),
     ].filter(Boolean).join('\n')
 
     const row: Record<string, unknown> = {
