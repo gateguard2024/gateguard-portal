@@ -36,6 +36,8 @@ export interface ResidentSetupEmailInput {
   officePhone?: string | null
   logoUrl?: string
   supportUrl?: string
+  /** Who this is for (Phase 3). new = moving in (default); current = already lives here; staff / vendor / short_term. */
+  audience?: 'new' | 'current' | 'staff' | 'vendor' | 'short_term'
 }
 
 const BLUE = '#1665D8'
@@ -87,17 +89,17 @@ export function renderResidentSetupEmail(input: ResidentSetupEmailInput): { subj
   const support = input.supportUrl ?? 'https://gateguard.co/support'
   const fee = feeLine(input.fee)
 
-  const subject =
+  let subject =
     kind === 'renewal'
       ? `Renew your parking & access at ${propertyRaw}`
       : kind === 'reminder'
         ? `Reminder: set up your access at ${propertyRaw}${date ? ` before ${date}` : ''}`
         : `Set up your access at ${propertyRaw}`
 
-  const headline =
+  let headline =
     kind === 'renewal' ? `Time to renew, ${esc(name)}.` : kind === 'reminder' ? `Almost there, ${esc(name)}.` : `Welcome to ${property}, ${esc(name)}.`
 
-  const sub =
+  let sub =
     kind === 'renewal'
       ? `Your lease${unit ? ` (${unit.slice(3)})` : ''} is renewing${date ? ` on ${esc(date)}` : ''}. Renew your parking &amp; access to keep your gates and doors working.`
       : kind === 'reminder'
@@ -105,6 +107,17 @@ export function renderResidentSetupEmail(input: ResidentSetupEmailInput): { subj
         : `Set up your gate and door access before you move in${date ? ` on ${esc(date)}` : ''}. It takes about 3 minutes.`
 
   const cta = kind === 'renewal' ? 'Renew my access' : 'Set up my access'
+  const aud = kind === 'renewal' ? 'new' : (input.audience ?? 'new')
+  if (aud !== 'new') {
+    const again = kind === 'reminder'
+    subject = again ? `Reminder: your phone can open the gates at ${propertyRaw}` : aud === 'current' ? `Your phone is now your key at ${propertyRaw}` : `Set up your access at ${propertyRaw}`
+    headline = again ? `Almost there, ${esc(name)}.` : aud === 'current' ? `Your phone is your key now, ${esc(name)}.` : `Hi ${esc(name)}.`
+    sub = aud === 'current'
+      ? `${property} now uses the GateGuard Access app. Open gates and doors from your phone and see who's at the guest gate. Setup takes about 2 minutes.`
+      : aud === 'short_term'
+        ? `You have access to ${property}${date ? ` from ${esc(date)}` : ''}. Set it up in about 2 minutes.`
+        : `${property} has given you ${aud === 'vendor' ? 'vendor' : 'staff'} access. Set it up in about 2 minutes to open gates and doors from your phone.`
+  }
 
   const step = (n: number, title: string, body: string) => `
     <tr><td style="padding:0 0 18px 0;">
@@ -120,7 +133,20 @@ export function renderResidentSetupEmail(input: ResidentSetupEmailInput): { subj
     </td></tr>`
 
   const steps =
-    kind === 'renewal'
+    aud === 'current'
+      ? [
+          step(1, 'Confirm your details', 'Name and phone — we filled in what the property has on file.'),
+          step(2, 'Add your photo', 'Helps the office and gate staff recognize you. Only staff can see it. You can skip this.'),
+          step(3, 'Choose who gets access', 'You and anyone else on your lease. Each person gets their own key.'),
+          step(4, fee.title, fee.body),
+        ]
+      : aud !== 'new'
+      ? [
+          step(1, 'Confirm your details', 'Name and phone.'),
+          step(2, 'Add your photo', 'So gate staff can recognize you. You can skip this.'),
+          step(3, 'Get the app', 'Sign in with this email — your phone opens the doors you’re allowed to use.'),
+        ]
+      : kind === 'renewal'
       ? [
           step(1, 'Check who has access', 'Add or remove people on your lease and your vehicles.'),
           step(2, fee.title, fee.body),
@@ -133,7 +159,9 @@ export function renderResidentSetupEmail(input: ResidentSetupEmailInput): { subj
         ]
 
   const after =
-    kind === 'renewal'
+    aud !== 'new' && aud !== 'current'
+      ? 'Sign in with this email address — no password. Your access ends automatically when your work or stay does.'
+      : kind === 'renewal'
       ? 'Your app keeps working — nothing to download again.'
       : 'Then we email you a link to the GateGuard app. Sign in with this email address and your phone is your key — no fob, no code.'
 
@@ -183,7 +211,7 @@ export function renderResidentSetupEmail(input: ResidentSetupEmailInput): { subj
     <tr><td align="center" style="padding:20px 12px;font:400 12px/18px ${FONT};color:#94A3B8;">
       <a href="${support}" style="color:#94A3B8;">Help</a> &nbsp;·&nbsp; <a href="https://gateguard.co/privacy" style="color:#94A3B8;">Privacy</a><br>
       Gate Guard, LLC · 980 Hammond Drive, Suite 200, Atlanta, GA 30328<br>
-      You're receiving this because ${property} added you as a resident.
+      You're receiving this because ${property} added you as ${aud === 'staff' ? 'staff' : aud === 'vendor' ? 'a vendor' : aud === 'short_term' ? 'a guest' : 'a resident'}.
     </td></tr>
 
   </table>

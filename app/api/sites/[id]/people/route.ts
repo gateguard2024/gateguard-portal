@@ -3,32 +3,32 @@
  * GET  ?type=&attention=1&q=    → { people, counts, last_sync }
  * POST { action: 'sync' }                       → read Brivo now (never emails)
  * POST { action: 'import', people: CsvPerson[] } → CSV upload (never emails)
+ * Invites (Phase 3, lib/people-invites.ts — the same sender the Manager portal will use):
+ * GET  ?view=invites                             → { settings, log }
+ * POST { action: 'settings', mode?, types?, text? }
+ * POST { action: 'invite_preview', ids?: string[] } → { count, will_send[], skipped[] }  (sends nothing)
+ * POST { action: 'invite', ids?: string[], confirm: <count from preview>, resend? }
+ * POST { action: 'text', id }                    → text one person their link
+ * POST { action: 'cancel', ids }  |  { action: 'do_not_invite', ids, value }
  * Corporate, or an admin of a dealer org on this property.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase'
 import { getCurrentUser } from '@/lib/current-user'
-import { resolveOrgScope } from '@/lib/org-scope'
-import { normalizeRole } from '@/lib/permissions'
+import { canManageSite } from '@/lib/site-manage'
 import { importSitePeople, syncSitePeople, type CsvPerson } from '@/lib/site-people-sync'
+import { MAX_PER_SEND, autoInviteNewPeople, cancelInvites, getInviteSettings, inviteLog, planInvites, saveInviteSettings, sendInvites, textInvite } from '@/lib/people-invites'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 120
-
-async function canManageSite(siteId: string): Promise<boolean> {
-  const user = await getCurrentUser()
-  if (!user.isCorporate && normalizeRole(user.role) !== 'admin') return false
-  const scope = await resolveOrgScope(user)
-  if (scope.all) return true
-  const { data } = await createServiceClient().from('sites').select('master_dealer_id, install_dealer_id, service_dealer_id, org_id').eq('id', siteId).maybeSingle()
-  if (!data) return false
-  return [data.master_dealer_id, data.install_dealer_id, data.service_dealer_id, data.org_id].some((o) => o && scope.ids.includes(o))
-}
 
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   if (!(await canManageSite(params.id))) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   const sp = req.nextUrl.searchParams
   const db = createServiceClient()
+  if (sp.get('view') === 'invites') {
+    return NextResponse.json({ settings: await getInviteSettings(params.id), log: await inviteLog(params.id), max_per_send: MAX_PER_SEND })
+  }
   let q = db.from('residents')
     .select('id, first_name, last_name, email, phone, unit_number, person_type, source, brivo_groups, needs_attention, invite_status, do_not_invite, active, starts_on, ends_on, first_seen_at, last_synced_at')
     .eq('site_id', params.id).order('unit_number', { nullsFirst: false }).order('last_name').limit(2000)
@@ -58,9 +58,48 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   if (!(await canManageSite(params.id))) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   const body = await req.json().catch(() => ({}))
+  const user = await getCurrentUser()
+  const by = user.id ?? 'staff'
+  const baseUrl = req.nextUrl.origin
+  const ids: string[] | undefined = Array.isArray(body.ids) ? body.ids.map(String) : undefined
+
   if (body.action === 'sync') {
     const r = await syncSitePeople(params.id)
-    return NextResponse.json(r, { status: r.ok ? 200 : 500 })
+    // Only does anything when the property is set to Automatic, and only for people new since then.
+    const auto = r.ok ? await autoInviteNewPeople(params.id, baseUrl).catch(() => null) : null
+    return NextResponse.json({ ...r, auto_invited: auto?.sent ?? 0 }, { status: r.ok ? 200 : 500 })
+  }
+  if (body.action === 'settings') {
+    const r = await saveInviteSettings(params.id, { mode: body.mode, types: body.types, text: body.text })
+    return r.error ? NextResponse.json({ error: r.error }, { status: 500 }) : NextResponse.json({ ok: true, settings: await getInviteSettings(params.id) })
+  }
+  if (body.action === 'invite_preview' || body.action === 'invite') {
+    const settings = await getInviteSettings(params.id)
+    if (settings.mode === 'off') return NextResponse.json({ error: 'Invites are Off for this property. Change the setting first.' }, { status: 400 })
+    const plan = await planInvites(params.id, ids, { resend: body.resend === true })
+    if (body.action === 'invite_preview') {
+      return NextResponse.json({
+        count: Math.min(plan.send.length, MAX_PER_SEND), over_limit: plan.send.length > MAX_PER_SEND,
+        will_send: plan.send.slice(0, MAX_PER_SEND).map((p) => ({ id: p.id, name: `${p.first_name ?? ''} ${p.last_name ?? ''}`.trim(), email: p.email, unit: p.unit_number, type: p.person_type })),
+        skipped: plan.skipped,
+      })
+    }
+    // The count must match what staff saw in the preview — guards against emailing more people than they approved.
+    const n = Math.min(plan.send.length, MAX_PER_SEND)
+    if (Number(body.confirm) !== n) return NextResponse.json({ error: `The list changed — ${n} people would be emailed now. Preview again.` }, { status: 409 })
+    const r = await sendInvites(params.id, plan.send, { by, baseUrl })
+    return NextResponse.json({ ok: true, ...r })
+  }
+  if (body.action === 'text') {
+    const r = await textInvite(params.id, String(body.id ?? ''), { by, baseUrl })
+    return NextResponse.json(r, { status: r.ok ? 200 : 400 })
+  }
+  if (body.action === 'cancel' && ids?.length) {
+    return NextResponse.json({ ok: true, cancelled: await cancelInvites(params.id, ids) })
+  }
+  if (body.action === 'do_not_invite' && ids?.length) {
+    const { error } = await createServiceClient().from('residents').update({ do_not_invite: body.value === true }).eq('site_id', params.id).in('id', ids)
+    return error ? NextResponse.json({ error: error.message }, { status: 500 }) : NextResponse.json({ ok: true })
   }
   if (body.action === 'import') {
     const people: CsvPerson[] = Array.isArray(body.people) ? body.people : []

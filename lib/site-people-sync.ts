@@ -15,7 +15,7 @@
 import { createServiceClient } from '@/lib/supabase'
 import { getSiteBrivoToken, listBrivoUsersEx, type BrivoUser } from '@/lib/brivo'
 
-export type PersonType = 'resident' | 'household' | 'staff' | 'vendor' | 'short_term' | 'other'
+export type PersonType = 'resident' | 'household' | 'staff' | 'vendor' | 'short_term' | 'guest' | 'other'
 
 export interface SiteSyncResult {
   ok: boolean
@@ -36,6 +36,7 @@ export function personTypeFromGroups(groups: string[]): PersonType {
   if (g.some((x) => /vendor|contractor/.test(x))) return 'vendor'
   if (g.some((x) => /staff|maintenance|manager|leasing|corporate|management|employee/.test(x))) return 'staff'
   if (g.some((x) => /short.?term|airbnb|str\b|guest stay/.test(x))) return 'short_term'
+  if (g.some((x) => /visitor|guest/.test(x))) return 'guest'
   return 'other'
 }
 

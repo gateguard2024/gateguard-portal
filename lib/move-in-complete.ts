@@ -46,6 +46,11 @@ export async function completeInvite(
       .map((h) => ({ email: h.email!.toLowerCase(), first_name: h.first_name ?? null, last_name: h.last_name ?? null, phone: h.phone ?? null })),
   ]
 
+  // People list (Phase 3): everyone who just got a key now shows "Has the app".
+  await db.from('residents').update({ invite_status: 'set_up', updated_at: new Date().toISOString() })
+    .eq('site_id', invite.site_id).in('email', people.map((p) => p.email))
+    .then(() => null, () => null)
+
   // App logins created now, so the app is a plain sign-in (email or text code, no password).
   const clerkIds = new Map<string, string>()
   for (const p of people) {

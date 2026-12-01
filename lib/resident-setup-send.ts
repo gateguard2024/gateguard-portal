@@ -82,6 +82,7 @@ export async function sendSetupInvite(inviteId: string, opts: { reminder?: boole
     setupUrl: setupUrl(invite.token, opts.baseUrl),
     fee: { amountCents: invite.fee_cents, paidBy: invite.fee_paid_by, residentCents: invite.resident_fee_cents ?? undefined },
     officePhone: site?.primary_contact_phone ?? null,
+    audience: audienceOf(invite as MoveInInvite & { person_type?: string; audience?: string }),
   })
   const sent = await sendEmail({ to: invite.email, subject: mail.subject, html: mail.html })
   if (!sent.success) return { ok: false, error: sent.error }
@@ -95,4 +96,10 @@ export async function sendSetupInvite(inviteId: string, opts: { reminder?: boole
     })
     .eq('id', invite.id)
   return { ok: true }
+}
+
+/** Which email wording fits this person (migration 247 columns; older invites = moving in). */
+function audienceOf(i: { person_type?: string; audience?: string }): 'new' | 'current' | 'staff' | 'vendor' | 'short_term' {
+  if (i.person_type === 'staff' || i.person_type === 'vendor' || i.person_type === 'short_term') return i.person_type
+  return i.audience === 'current' ? 'current' : 'new'
 }

@@ -8,6 +8,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useUser } from '@clerk/nextjs'
 import { type Any, Card, Dot, DOT, Field, GREEN, MUTED, Note, NotConnected, RED, Sheet, fmtWhen, getJson, send, type SiteCtx } from './shared'
 import { SitePeopleCard } from './SitePeopleCard'
+import { PassesCard } from './PassesCard'
 
 const nameOf = (u: Any) => (u.name ?? `${u.firstName ?? ''} ${u.lastName ?? ''}`).trim() || u.email || 'User'
 
@@ -54,6 +55,7 @@ export function PeopleTab({ ctx, onActivity, guestRequest }: { ctx: SiteCtx; onA
   return (
     <div className="sy-stack">
       <SitePeopleCard ctx={ctx} />
+      <PassesCard ctx={ctx} />
       <Card title={`Residents & admins${data?.users.length ? ` (${data.users.length})` : ''}`} sub="From Brivo. Tap a name for their card."
         right={data && !notConnected && !noAccess ? <div className="sy-acts"><button type="button" className="sy-b line sm" onClick={() => setGuest(true)}>Visitor pass</button><button type="button" className="sy-b pri sm" onClick={() => setCreating(true)}>New person</button></div> : undefined}>
         {data == null ? <div className="sy-empty">Loading people…</div>
