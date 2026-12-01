@@ -3,10 +3,12 @@
  * Auth: Clerk session token (Authorization: Bearer). Reads everything live, nothing cached
  * in the app, so a change in the portal or in Brivo shows on the next call.
  * Doors = the property's Openings switched "In resident app" (site_openings, migration 245);
- * guest entrances first. Cameras only on guest entrances (decided 2026-11-16).
+ * in the staff's order (↑ ↓). Camera on every door that has one, matched like the property portal
+ * (lib/app-cameras.ts); the app shows them closed until tapped (Russel, 2026-12-01).
  */
 import { NextResponse } from 'next/server'
 import { appDoors, brivoStatus, db, getAccessRows, getMobileCaller, siteDoors, tagResidentIfNew, personTypeAt } from '@/lib/mobile-resident'
+import { appDoorCameras } from '@/lib/app-cameras'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -20,10 +22,7 @@ export async function GET() {
     if (rows.length) await tagResidentIfNew(caller)
 
     const siteIds = Array.from(new Set(rows.map(r => r.site_id)))
-    const [{ data: sites }, { data: cams }] = await Promise.all([
-      db().from('sites').select('id, name, address, city, state').in('id', siteIds.length ? siteIds : ['00000000-0000-0000-0000-000000000000']),
-      db().from('door_cameras').select('site_id, door_id, camera_id, camera_name, stream_url').in('site_id', siteIds.length ? siteIds : ['00000000-0000-0000-0000-000000000000']),
-    ])
+    const { data: sites } = await db().from('sites').select('id, name, address, city, state').in('id', siteIds.length ? siteIds : ['00000000-0000-0000-0000-000000000000'])
 
     const properties = await Promise.all(rows.map(async row => {
       const site = (sites ?? []).find(s => s.id === row.site_id)
@@ -39,18 +38,15 @@ export async function GET() {
         const { brivo, doors } = await siteDoors(row.site_id)
         const status = await brivoStatus(row, brivo)
         const live = new Set(doors.map(d => String(d.id)))
-        const list = allowed
-          // The opening's Brivo door must still exist in Brivo (ESP32 openings come in Phase 6).
-          .filter(a => a.brivo_door_id && live.has(a.brivo_door_id))
-          .sort((a, b) => a.sort_order - b.sort_order) // staff set this order with ↑ ↓ on Openings
+        const onBrivo = allowed.filter(a => a.brivo_door_id && live.has(a.brivo_door_id)) // ESP32 openings: Phase 6
+        // Same camera matching as the property portal's Access page (lib/app-cameras.ts). Every door with a camera.
+        const camOf = await appDoorCameras(row.site_id, onBrivo).catch(() => ({} as Record<string, { key: string; name: string; provider: string }>))
+        const list = onBrivo
+          // Staff order (↑ ↓ on Openings); ties: guest entrances first, then by name.
+          .sort((a, b) => a.sort_order - b.sort_order || Number(b.guest_entrance) - Number(a.guest_entrance) || a.door_name.localeCompare(b.door_name))
           .map(a => {
-            // Camera: the opening's first camera, else the older door-camera link. Guest entrances only.
-            const legacy = (cams ?? []).find(c => c.site_id === row.site_id && c.door_id === a.brivo_door_id)
-            const camKey = a.camera_ids[0] ?? (legacy?.camera_id ? String(legacy.camera_id) : null)
-            const camera = a.guest_entrance && camKey
-              ? { name: legacy?.camera_name ?? `${a.door_name} camera`, stream_url: legacy?.stream_url ?? null, live: true, provider: camKey.startsWith('edge:') ? 'edge' : 'een' }
-              : null
-            return { id: a.door_id, name: a.door_name, guest_entrance: a.guest_entrance, camera }
+            const c = camOf[a.door_id]
+            return { id: a.door_id, name: a.door_name, guest_entrance: a.guest_entrance, camera: c ? { name: c.name, stream_url: null, live: true, provider: c.provider } : null }
           })
         return { ...base, status, doors: status === 'active' ? list : [] }
       } catch (e) {

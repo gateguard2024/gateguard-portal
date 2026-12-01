@@ -2,11 +2,12 @@
  * GET /api/mobile/doors/[id]/camera?site_id=   ([id] = Opening id)
  * Resident app: a fresh JPEG from the guest entrance's camera (app refreshes ~every 2 s).
  * Same checks as opening the door: signed in, active access at the site, the opening is
- * switched "In resident app" AND is a guest entrance (video only there — decided 2026-11-16).
+ * switched "In resident app" and allowed for their user type; the camera is the one the app listed.
  * Eagle Eye (cloud preview) or Nexus Edge (Frigate latest.jpg via a 60 s pass) — whichever the camera is.
  */
 import { NextRequest, NextResponse } from 'next/server'
-import { appDoors, db, getAccessRows, getMobileCaller, personTypeAt } from '@/lib/mobile-resident'
+import { appDoorCameras } from '@/lib/app-cameras'
+import { appDoors, getAccessRows, getMobileCaller, personTypeAt } from '@/lib/mobile-resident'
 import { eagleEyePreviewFrame, eagleEyeRecentPreviewFrame, getSiteEagleEyeAccess } from '@/lib/eagle-eye'
 import { edgeImage, getSiteEdge } from '@/lib/edge'
 
@@ -22,14 +23,11 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   if (!row) return NextResponse.json({ error: 'No access' }, { status: 403 })
 
   const opening = (await appDoors(siteId, await personTypeAt(row))).find(a => a.door_id === params.id)
-  if (!opening || !opening.guest_entrance) return NextResponse.json({ error: 'No camera for this door' }, { status: 404 })
-
-  let key: string | null = opening.camera_ids[0] ?? null
-  if (!key && opening.brivo_door_id) {
-    const { data } = await db().from('door_cameras').select('camera_id').eq('site_id', siteId).eq('door_id', opening.brivo_door_id).maybeSingle()
-    key = data?.camera_id ? String(data.camera_id) : null
-  }
-  if (!key) return NextResponse.json({ error: 'No camera linked' }, { status: 404 })
+  if (!opening) return NextResponse.json({ error: 'No camera for this door' }, { status: 404 })
+  // Same camera the app listed for this door (lib/app-cameras.ts — the property portal's matching).
+  const cam = (await appDoorCameras(siteId, [opening]))[opening.door_id]
+  if (!cam) return NextResponse.json({ error: 'No camera is linked to this door. Link one on its Opening (Edit → Cameras).' }, { status: 404 })
+  const key = cam.key
   const jpeg = (frame: Buffer) => new NextResponse(new Uint8Array(frame), { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' } })
 
   if (key.startsWith('edge:')) {
