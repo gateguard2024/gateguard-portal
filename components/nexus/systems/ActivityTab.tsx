@@ -1,8 +1,8 @@
 'use client'
 /**
  * Systems → Activity: one feed of everything that happened at the property —
- * Brivo door access + Nexus site events (unlocks, relay switches, installs,
- * alerts) — with search, a source filter and "denied only". Plus Eagle Eye
+ * Brivo door access + GateGuard app / guest-pass opens + Nexus site events (unlocks,
+ * relay switches, installs, alerts) — with search, a source filter and "denied only". Plus Eagle Eye
  * camera events (motion, plates, tamper…) for a chosen window. Refreshes live.
  */
 import React, { useEffect, useMemo, useState } from 'react'
@@ -11,7 +11,7 @@ import { type Any, Card, Dot, DOT, MUTED, Note, NotConnected, fmtWhen, getJson, 
 type Item = { id: string; when: string | null; text: string; source: string; kind: 'access' | 'system'; tone: 'ok' | 'bad' | 'warn' | 'info' }
 const DENIED = /denied|reject|fail|invalid|unknown card/i
 
-export function normalizeFeed(internal: Any[], brivo: Any[]): Item[] {
+export function normalizeFeed(internal: Any[], brivo: Any[], app: Any[] = []): Item[] {
   const a: Item[] = internal.map(e => ({
     id: `s-${e.id}`, when: e.created_at ?? null,
     text: String(e.summary || e.title || e.event_type || 'Event'),
@@ -22,24 +22,34 @@ export function normalizeFeed(internal: Any[], brivo: Any[]): Item[] {
     const text = String(e.summary || 'Access event')
     return { id: String(e.id), when: e.created_at ?? null, text, source: 'brivo', kind: 'access', tone: DENIED.test(text) ? 'bad' : 'ok' }
   })
-  return [...a, ...b].sort((x, y) => (y.when ? Date.parse(y.when) : 0) - (x.when ? Date.parse(x.when) : 0))
+  const c: Item[] = app.map(r => ({
+    id: `g-${r.id}`, when: r.at ?? null, text: String(r.text ?? ''), source: r.source === 'pass' ? 'guest pass' : r.source === 'app' ? 'GateGuard app' : 'nexus',
+    kind: r.source === 'change' ? 'system' : 'access', tone: r.result === 'opened' ? 'ok' : r.result === 'info' ? 'info' : 'bad',
+  }))
+  return [...a, ...b, ...c].sort((x, y) => (y.when ? Date.parse(y.when) : 0) - (x.when ? Date.parse(x.when) : 0))
 }
 
 export function ActivityTab({ ctx, brivoEvents, brivoErr, who, setWho }: { ctx: SiteCtx; brivoEvents: Any[] | null; brivoErr: string | null; who: string; setWho: (s: string) => void }) {
   const { siteId, isCorporate, openSetup } = ctx
   const [internal, setInternal] = useState<Any[] | null>(null)
+  const [app, setApp] = useState<Any[]>([])
   const [src, setSrc] = useState<'all' | 'access' | 'system'>('all')
   const [denied, setDenied] = useState(false)
 
   useEffect(() => {
     let alive = true
-    const run = () => { if (!document.hidden) void getJson(`/api/sites/${siteId}`).then(r => { if (alive) setInternal(Array.isArray(r.data.events) ? r.data.events : []) }) }
+    const run = () => {
+      if (document.hidden) return
+      void getJson(`/api/sites/${siteId}`).then(r => { if (alive) setInternal(Array.isArray(r.data.events) ? r.data.events : []) })
+      // GateGuard app + guest pass opens (staff only; quietly empty otherwise).
+      void getJson(`/api/sites/${siteId}/app-activity?days=7`).then(r => { if (alive) setApp(Array.isArray(r.data.rows) ? r.data.rows : []) })
+    }
     run()
     const t = setInterval(run, 20000)
     return () => { alive = false; clearInterval(t) }
   }, [siteId])
 
-  const feed = useMemo(() => normalizeFeed(internal ?? [], brivoEvents ?? []), [internal, brivoEvents])
+  const feed = useMemo(() => normalizeFeed(internal ?? [], brivoEvents ?? [], app), [internal, brivoEvents, app])
   const shown = useMemo(() => {
     const t = who.trim().toLowerCase()
     return feed.filter(i => (src === 'all' || i.kind === src) && (!denied || i.tone === 'bad') && (!t || i.text.toLowerCase().includes(t))).slice(0, 200)
@@ -52,7 +62,7 @@ export function ActivityTab({ ctx, brivoEvents, brivoErr, who, setWho }: { ctx: 
 
   return (
     <div className="sy-split">
-      <Card title="Activity" sub="Door access and system events, newest first. Updates every 20 seconds.">
+      <Card title="Activity" sub="Door access (Brivo, GateGuard app and guest passes) and system events, newest first. Updates every 20 seconds.">
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
           <input className="sy-in" style={{ flex: '1 1 200px' }} value={who} onChange={e => setWho(e.target.value)} placeholder="Search a name, door or event" aria-label="Search activity" />
           <div className="sy-chips" role="group" aria-label="Filter activity">

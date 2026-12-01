@@ -18,7 +18,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase'
 import { getCurrentUser } from '@/lib/current-user'
 import { canManageSite } from '@/lib/site-manage'
-import { importSitePeople, syncSitePeople, type CsvPerson } from '@/lib/site-people-sync'
+import { ensurePeopleFromAppAccess, importSitePeople, syncSitePeople, type CsvPerson } from '@/lib/site-people-sync'
 import { MAX_PER_SEND, autoInviteNewPeople, cancelInvites, getInviteSettings, inviteLog, planInvites, saveInviteSettings, sendInvites, textInvite } from '@/lib/people-invites'
 
 export const dynamic = 'force-dynamic'
@@ -28,6 +28,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   if (!(await canManageSite(params.id))) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   const sp = req.nextUrl.searchParams
   const db = createServiceClient()
+  await ensurePeopleFromAppAccess(params.id).catch(() => 0) // move-in / pass people show up too
   if (sp.get('view') === 'invites') {
     return NextResponse.json({ settings: await getInviteSettings(params.id), log: await inviteLog(params.id), max_per_send: MAX_PER_SEND })
   }

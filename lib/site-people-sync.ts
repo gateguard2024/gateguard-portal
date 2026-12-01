@@ -173,3 +173,30 @@ export async function importSitePeople(siteId: string, people: CsvPerson[]): Pro
   }
   return { ok: true, added, updated, skipped }
 }
+
+/**
+ * Everyone with a GateGuard Access key at this property is on the people list — people who came
+ * through move-in (or a staff pass) without being in Brivo/CSV get a row (source move_in), so staff can
+ * see them and use Remove access. Idempotent; never emails.
+ */
+export async function ensurePeopleFromAppAccess(siteId: string): Promise<number> {
+  const db = createServiceClient()
+  const [{ data: acc }, { data: ppl }] = await Promise.all([
+    db.from('resident_app_access').select('*').eq('site_id', siteId),
+    db.from('residents').select('email').eq('site_id', siteId),
+  ])
+  const have = new Set((ppl ?? []).map((p) => String(p.email ?? '').toLowerCase()))
+  const missing = (acc ?? []).filter((a) => a.email && !have.has(String(a.email).toLowerCase()))
+  if (!missing.length) return 0
+  const orgId = await siteOrgId(siteId)
+  if (!orgId) return 0
+  const types = ['resident', 'household', 'staff', 'vendor', 'short_term']
+  const rows = missing.map((a) => ({
+    org_id: orgId, site_id: siteId, first_name: a.first_name || '(Unknown)', last_name: a.last_name ?? '', email: String(a.email).toLowerCase(),
+    unit_number: a.unit_number ?? null, person_type: types.includes(a.person_type) ? a.person_type : 'resident',
+    source: 'move_in', invite_status: 'set_up', active: true, ends_on: a.ends_at ? String(a.ends_at).slice(0, 10) : null,
+  }))
+  const { error } = await db.from('residents').insert(rows)
+  if (error) console.error('[people] from app access', siteId, error.message)
+  return error ? 0 : rows.length
+}

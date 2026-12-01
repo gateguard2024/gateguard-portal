@@ -10,7 +10,6 @@ import { type Any, Card, Dot, DOT, Field, GREEN, MUTED, Note, NotConnected, RED,
 import { SitePeopleCard } from './SitePeopleCard'
 import { PassesCard } from './PassesCard'
 import { AccessGridCard } from './AccessGridCard'
-import { AppActivityCard } from './AppActivityCard'
 
 const nameOf = (u: Any) => (u.name ?? `${u.firstName ?? ''} ${u.lastName ?? ''}`).trim() || u.email || 'User'
 
@@ -62,8 +61,7 @@ export function PeopleTab({ ctx, onActivity, guestRequest }: { ctx: SiteCtx; onA
       <SitePeopleCard ctx={ctx} />
       <AccessGridCard ctx={ctx} />
       <PassesCard ctx={ctx} />
-      <AppActivityCard ctx={ctx} />
-      <Card title={`Residents & admins${data?.users.length ? ` (${data.users.length})` : ''}`} sub="From Brivo. Tap a name for their card."
+      <Card title={`${ggPasses ? 'Brivo users (fobs & PINs)' : 'Residents & admins'}${data?.users.length ? ` (${data.users.length})` : ''}`} sub={ggPasses ? 'What’s in Brivo. Changes here go to Brivo. App keys, passes and Remove access are in People in Nexus above.' : 'From Brivo. Tap a name for their card.'}
         right={data && !notConnected && !noAccess ? <div className="sy-acts"><button type="button" className="sy-b line sm" onClick={() => setGuest(true)}>Visitor pass</button><button type="button" className="sy-b pri sm" onClick={() => setCreating(true)}>New person</button></div> : undefined}>
         {data == null ? <div className="sy-empty">Loading people…</div>
           : noAccess ? <Note>You don’t have door access at this property, so its people are hidden.</Note>
@@ -81,7 +79,7 @@ export function PeopleTab({ ctx, onActivity, guestRequest }: { ctx: SiteCtx; onA
                     <div className="m">{[u.email ?? 'No email', u.phone, u.unitNumber ? `Unit ${u.unitNumber}` : null, (u.groupNames ?? []).slice(0, 2).join(', ')].filter(Boolean).join(' · ')}</div>
                   </div>
                   {!ggPasses && <button type="button" className="sy-b line sm" onClick={() => act(u, 'resend-pass')} disabled={!!busy}>Send pass</button>}
-                  <button type="button" className="sy-b line sm" onClick={() => act(u, 'suspend', { suspended: !off })} disabled={!!busy} style={{ color: off ? GREEN : RED }}>{off ? 'Reactivate' : 'Suspend'}</button>
+                  {!ggPasses && <button type="button" className="sy-b line sm" onClick={() => act(u, 'suspend', { suspended: !off })} disabled={!!busy} style={{ color: off ? GREEN : RED }}>{off ? 'Reactivate' : 'Suspend'}</button>}
                   <button type="button" className="sy-b line sm" onClick={() => setCard(String(u.id))}>Open</button>
                 </div>
               )

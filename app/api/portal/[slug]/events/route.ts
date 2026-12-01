@@ -3,6 +3,7 @@ import { verifyPortal } from '@/lib/portal-auth'
 import { recentSiteEvents } from '@/lib/brivo-events-store'
 import { memo } from '@/lib/memo'
 import { getSiteBrivoToken, brivoRawEvents, mapBrivoEvent, listBrivoDoors } from '@/lib/brivo'
+import { appActivity } from '@/lib/app-activity'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -69,7 +70,18 @@ export async function GET(req: NextRequest, { params }: { params: { slug: string
         cat, tone,
       }
     })
-    return NextResponse.json({ events })
+    // GateGuard Access app + guest pass opens (and refused tries), in the same list.
+    const fmt = (at: string) => { const d = new Date(at); return {
+      time: d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit', timeZone: 'America/New_York' }),
+      date: d.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric', timeZone: 'America/New_York' }) } }
+    const app = (await appActivity(siteId, { days }).catch(() => [])).filter((r) => r.source !== 'change').map((r) => ({
+      id: r.id, at: r.at, ...fmt(r.at),
+      label: r.result === 'opened' ? `Opened · ${r.source === 'app' ? 'GateGuard app' : 'guest pass'}` : `Refused · ${r.source === 'app' ? 'GateGuard app' : 'guest pass'}${r.detail ? ` (${r.detail})` : ''}`,
+      user: r.unit ? `${r.who} (Unit ${r.unit})` : r.who, gate: r.what,
+      cat: (r.result === 'opened' ? 'access' : 'denied') as 'access' | 'denied', tone: (r.result === 'opened' ? 'safe' : 'alert') as 'safe' | 'alert',
+    }))
+    const all = [...events, ...app].sort((a, b) => ((a.at ?? '') < (b.at ?? '') ? 1 : -1))
+    return NextResponse.json({ events: all })
   } catch (e) {
     // Say what went wrong — an empty list looked like "no one came through".
     return NextResponse.json({ events: [], error: e instanceof Error ? e.message : 'Could not load door events' }, { status: 502 })
