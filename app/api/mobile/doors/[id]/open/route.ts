@@ -7,7 +7,7 @@
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { unlockBrivoDoor } from '@/lib/brivo'
-import { appDoors, brivoStatus, getAccessRows, getMobileCaller, logOpen, siteDoors, personTypeAt } from '@/lib/mobile-resident'
+import { appDoors, brivoStatus, db, getAccessRows, getMobileCaller, logOpen, siteDoors, personTypeAt } from '@/lib/mobile-resident'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -26,6 +26,11 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     await logOpen({ site_id: siteId, clerk_user_id: caller.userId, door_id: doorId, result: 'denied', detail: 'no active access' }).catch(() => {})
     return NextResponse.json({ error: 'Your access is not active. Please contact the leasing office.' }, { status: 403 })
   }
+
+  // Too many taps (12 a minute) = slow down. Stops a stuck button or a script hammering the gate.
+  const { count: recent } = await db().from('resident_door_opens').select('id', { count: 'exact', head: true })
+    .eq('clerk_user_id', caller.userId).gte('created_at', new Date(Date.now() - 60_000).toISOString())
+  if ((recent ?? 0) >= 12) return NextResponse.json({ error: 'Too many tries — wait a minute and try again.' }, { status: 429 })
 
   // Only doors the property switched on for the app — never the office or staff-only doors.
   const allowed = (await appDoors(siteId, await personTypeAt(row))).find(a => String(a.door_id) === String(doorId))

@@ -54,7 +54,21 @@ export async function getAccessRows(caller: MobileCaller): Promise<AccessRow[]> 
   if (error) throw new Error(`resident_app_access lookup failed: ${error.message}`)
   // Vendor / staff passes end on their own (migration 249 ends_at).
   const now = Date.now()
-  const rows = ((data ?? []) as (AccessRow & { ends_at?: string | null })[]).filter(r => !r.ends_at || new Date(r.ends_at).getTime() > now)
+  let rows = ((data ?? []) as (AccessRow & { ends_at?: string | null })[]).filter(r => !r.ends_at || new Date(r.ends_at).getTime() > now)
+  // Gone from the property = no key (decided 2026-11-16): the property's people list says they left
+  // (removed in Brivo / CSV), or their lease ended more than 72 hours ago. Checked on every call — no timer.
+  if (rows.length) {
+    const { data: people } = await db().from('residents').select('site_id, email, active, ends_on')
+      .in('site_id', Array.from(new Set(rows.map(r => r.site_id)))).in('email', caller.emails)
+    if (people?.length) {
+      const graceMs = 72 * 3600_000
+      const ok = (p: { active: boolean; ends_on: string | null }) => p.active && (!p.ends_on || new Date(`${p.ends_on}T23:59:59Z`).getTime() + graceMs > now)
+      rows = rows.filter(r => {
+        const mine = people.filter(p => p.site_id === r.site_id && String(p.email ?? '').toLowerCase() === r.email)
+        return mine.length === 0 || mine.some(ok) // not on the list (move-in only) = keep
+      })
+    }
+  }
   const toLink = rows.filter(r => r.clerk_user_id !== caller.userId).map(r => r.id)
   if (toLink.length) {
     await db().from('resident_app_access')

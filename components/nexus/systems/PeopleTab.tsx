@@ -10,6 +10,7 @@ import { type Any, Card, Dot, DOT, Field, GREEN, MUTED, Note, NotConnected, RED,
 import { SitePeopleCard } from './SitePeopleCard'
 import { PassesCard } from './PassesCard'
 import { AccessGridCard } from './AccessGridCard'
+import { AppActivityCard } from './AppActivityCard'
 
 const nameOf = (u: Any) => (u.name ?? `${u.firstName ?? ''} ${u.lastName ?? ''}`).trim() || u.email || 'User'
 
@@ -61,6 +62,7 @@ export function PeopleTab({ ctx, onActivity, guestRequest }: { ctx: SiteCtx; onA
       <SitePeopleCard ctx={ctx} />
       <AccessGridCard ctx={ctx} />
       <PassesCard ctx={ctx} />
+      <AppActivityCard ctx={ctx} />
       <Card title={`Residents & admins${data?.users.length ? ` (${data.users.length})` : ''}`} sub="From Brivo. Tap a name for their card."
         right={data && !notConnected && !noAccess ? <div className="sy-acts"><button type="button" className="sy-b line sm" onClick={() => setGuest(true)}>Visitor pass</button><button type="button" className="sy-b pri sm" onClick={() => setCreating(true)}>New person</button></div> : undefined}>
         {data == null ? <div className="sy-empty">Loading people…</div>

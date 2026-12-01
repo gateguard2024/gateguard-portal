@@ -13,6 +13,7 @@
 import { createServiceClient } from '@/lib/supabase'
 import { getSiteBrivoToken, unlockBrivoDoor } from '@/lib/brivo'
 import { sendEmail } from '@/lib/email-sender'
+import { renderGuestPassEmail } from '@/lib/guest-pass-email'
 import { ensureResidentLogin } from '@/lib/resident-login'
 import { sendResidentWelcome } from '@/lib/resident-welcome-send'
 
@@ -241,11 +242,11 @@ export async function setGuestDoor(siteId: string, openingId: string, on: boolea
   return error ? { error: /guest_access/.test(error.message) ? 'Guest doors need migration 249.' : error.message } : {}
 }
 
-type PassRow = { id: string; site_id: string; pass_type: string; first_name: string; starts_at: string; ends_at: string; status: string; open_count: number }
+type PassRow = { id: string; site_id: string; pass_type: string; first_name: string; starts_at: string; ends_at: string; status: string; open_count: number; last_open_at: string | null }
 
 async function passByToken(token: string): Promise<PassRow | null> {
   if (!/^[a-f0-9]{64}$/.test(token)) return null
-  const { data } = await db().from('guest_passes').select('id, site_id, pass_type, first_name, starts_at, ends_at, status, open_count').eq('token', token).maybeSingle()
+  const { data } = await db().from('guest_passes').select('id, site_id, pass_type, first_name, starts_at, ends_at, status, open_count, last_open_at').eq('token', token).maybeSingle()
   return (data as PassRow) ?? null
 }
 
@@ -276,6 +277,7 @@ export async function openWithPass(token: string, openingId: string): Promise<{ 
   if (!p) return { ok: false, error: 'This pass isn’t valid.' }
   const state = passState(p)
   if (state !== 'active') return { ok: false, error: state === 'not_yet' ? 'This pass hasn’t started yet.' : state === 'cancelled' ? 'This pass was cancelled.' : 'This pass has ended.' }
+  if (p.last_open_at && Date.now() - new Date(p.last_open_at).getTime() < 4000) return { ok: false, error: 'Just opened — give it a few seconds.' }
   const door = (await passDoors(p.site_id, p.pass_type)).find((d) => d.id === openingId)
   if (!door) return { ok: false, error: 'This pass doesn’t open that door.' }
   try {
@@ -294,24 +296,14 @@ export async function openWithPass(token: string, openingId: string): Promise<{ 
 }
 
 async function emailPass(siteId: string, token: string, m: { first: string; email: string; start: Date; end: Date; host: string; type: string; baseUrl?: string }) {
-  const { data: site } = await db().from('sites').select('name').eq('id', siteId).maybeSingle()
+  const { data: site } = await db().from('sites').select('name, primary_contact_phone').eq('id', siteId).maybeSingle()
   const base = m.baseUrl || process.env.NEXT_PUBLIC_APP_URL || 'https://portal.gateguard.co'
-  const url = `${base.replace(/\/$/, '')}/pass/${token}`
-  const property = site?.name ?? 'your community'
-  const d = (x: Date) => x.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'America/New_York' })
-  const esc = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  const html = `<div style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;max-width:520px;margin:0 auto;background:#F2F4F8;padding:20px">
-  <div style="background:#0A192F;border-radius:14px 14px 0 0;padding:26px 28px;color:#fff">
-    <div style="font-size:12px;letter-spacing:2px;opacity:.7">GATEGUARD</div>
-    <div style="font-size:24px;font-weight:600;margin-top:14px">Hi ${esc(m.first)}, here’s your pass.</div>
-    <div style="opacity:.75;margin-top:6px">${esc(m.host)} invited you to ${esc(property)} · ${d(m.start)} – ${d(m.end)}</div>
-    <a href="${url}" style="display:inline-block;margin-top:20px;background:#1665D8;color:#fff;text-decoration:none;border-radius:10px;padding:13px 24px;font-weight:600">Open my pass</a>
-  </div>
-  <div style="background:#fff;border-radius:0 0 14px 14px;padding:20px 28px;color:#475569;font-size:14px;line-height:20px">
-    At the gate, open this link on your phone and swipe to open. No app needed. Save this email — the same link works every visit until your pass ends.<br><br>
-    <span style="font-size:12px">This link is just for you. Please don’t share it.</span>
-  </div></div>`
-  return sendEmail({ to: m.email, subject: `Your gate pass for ${property}`, html })
+  const doors = (await passDoors(siteId, m.type)).map((d) => d.name)
+  const mail = renderGuestPassEmail({
+    firstName: m.first, hostName: m.host, propertyName: site?.name ?? 'your community', passUrl: `${base.replace(/\/$/, '')}/pass/${token}`,
+    startsAt: m.start, endsAt: m.end, doors, kind: m.type === 'short_term' ? 'short_term' : 'guest', officePhone: site?.primary_contact_phone ?? null,
+  })
+  return sendEmail({ to: m.email, subject: mail.subject, html: mail.html })
 }
 
 export async function decideLock(siteId: string, lockId: string, status: 'approved' | 'denied', by: string, note?: string | null) {

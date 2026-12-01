@@ -84,6 +84,17 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
     setPreview(null); setSel(new Set())
     void load(); void loadInv()
   }
+  async function setAccess(p: Any, on: boolean) {
+    if (!on && !window.confirm(`Remove ${p.first_name}’s access now? Their app key stops right away, and their guest passes and invites are cancelled.`)) return
+    setBusy(true)
+    const r = await send(`/api/sites/${siteId}/people`, 'POST', { action: on ? 'restore_access' : 'remove_access', ids: [p.id] })
+    setBusy(false)
+    const d = r.data as Any
+    if (!r.ok) { notify(d.error ?? 'Couldn’t change access.', false); return }
+    notify(on ? `${p.first_name}’s app key is back on.` : `${p.first_name}’s access removed${d.passes ? ` and ${d.passes} guest pass${d.passes === 1 ? '' : 'es'} cancelled` : ''}.`)
+    void load(); void loadInv()
+  }
+
   async function rowAction(action: 'text' | 'cancel' | 'do_not_invite', p: Any) {
     if (action === 'text' && !window.confirm(`Text ${p.first_name} their setup link at ${p.phone}?`)) return
     setBusy(true)
@@ -206,7 +217,8 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
                 {p.needs_attention ? <span style={{ color: '#B25000', fontWeight: 600 }}> · {ATTN[p.needs_attention] ?? p.needs_attention}</span> : null}
               </div>
             </div>
-            <span style={{ fontSize: 12, color: p.invite_status === 'set_up' ? '#1A7F37' : MUTED, whiteSpace: 'nowrap' }}>{p.do_not_invite ? 'Don’t invite' : p.invite_status === 'set_up' ? 'Has the app' : p.invite_status === 'sent' ? 'Invited' : 'Not invited'}</span>
+            <span style={{ fontSize: 12, color: p.app_access === 'off' ? '#B3261E' : p.invite_status === 'set_up' || p.app_access === 'on' ? '#1A7F37' : MUTED, whiteSpace: 'nowrap' }}>{p.app_access === 'off' ? 'Access removed' : p.do_not_invite ? 'Don’t invite' : p.invite_status === 'set_up' || p.app_access === 'on' ? 'Has the app' : p.invite_status === 'sent' ? 'Invited' : 'Not invited'}</span>
+            {p.app_access && <button type="button" className="sy-b line sm" style={{ marginLeft: 8, ...(p.app_access === 'on' ? { color: '#B3261E' } : {}) }} disabled={busy} onClick={() => void setAccess(p, p.app_access === 'off')}>{p.app_access === 'off' ? 'Turn back on' : 'Remove access'}</button>}
             {inv && inv.settings.mode !== 'off' && p.invite_status !== 'set_up' && (
               <div style={{ display: 'flex', gap: 6, marginLeft: 8 }}>
                 {p.phone && p.email && !p.do_not_invite && <button type="button" className="sy-b line sm" disabled={busy} onClick={() => void rowAction('text', p)}>Text link</button>}

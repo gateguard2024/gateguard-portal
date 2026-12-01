@@ -10,6 +10,8 @@
  * POST { action: 'invite', ids?: string[], confirm: <count from preview>, resend? }
  * POST { action: 'text', id }                    → text one person their link
  * POST { action: 'cancel', ids }  |  { action: 'do_not_invite', ids, value }
+ * POST { action: 'remove_access', ids } → app key off now + their guest passes and invites cancelled
+ * POST { action: 'restore_access', ids } → app key back on
  * Corporate, or an admin of a dealer org on this property.
  */
 import { NextRequest, NextResponse } from 'next/server'
@@ -37,7 +39,10 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   if (sp.get('inactive') !== '1') q = q.eq('active', true)
   const { data, error } = await q
   if (error) return NextResponse.json({ error: /person_type|site_id/.test(error.message) ? 'People need migration 246.' : error.message, people: [] }, { status: 500 })
-  let people = data ?? []
+  let people = (data ?? []) as (NonNullable<typeof data>[number] & { app_access?: 'on' | 'off' | null })[]
+  const acc = (await db.from('resident_app_access').select('email, active').eq('site_id', params.id)).data ?? []
+  const accBy = new Map(acc.map((a) => [String(a.email).toLowerCase(), a.active === true]))
+  people = people.map((p) => ({ ...p, app_access: p.email && accBy.has(p.email.toLowerCase()) ? (accBy.get(p.email.toLowerCase()) ? 'on' : 'off') : null }))
   const term = (sp.get('q') ?? '').trim().toLowerCase()
   if (term) people = people.filter((p) => `${p.first_name} ${p.last_name} ${p.email ?? ''} ${p.unit_number ?? ''}`.toLowerCase().includes(term))
   const all = (await db.from('residents').select('person_type, needs_attention, active').eq('site_id', params.id)).data ?? []
@@ -96,6 +101,25 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   }
   if (body.action === 'cancel' && ids?.length) {
     return NextResponse.json({ ok: true, cancelled: await cancelInvites(params.id, ids) })
+  }
+  if ((body.action === 'remove_access' || body.action === 'restore_access') && ids?.length) {
+    const db = createServiceClient()
+    const { data: ppl } = await db.from('residents').select('id, email').eq('site_id', params.id).in('id', ids)
+    const emails = (ppl ?? []).map((p) => String(p.email ?? '').toLowerCase()).filter(Boolean)
+    if (!emails.length) return NextResponse.json({ error: 'No email on file — nothing to turn off.' }, { status: 400 })
+    const on = body.action === 'restore_access'
+    const { data: acc } = await db.from('resident_app_access').update({ active: on, updated_at: new Date().toISOString() })
+      .eq('site_id', params.id).in('email', emails).select('id')
+    let passes = 0
+    if (!on) {
+      const r = await db.from('guest_passes').update({ status: 'cancelled', cancelled_by: user.name, cancelled_at: new Date().toISOString() })
+        .eq('site_id', params.id).eq('status', 'active').in('host_email', emails).select('id')
+      passes = r.data?.length ?? 0
+      await cancelInvites(params.id, ids)
+    }
+    await db.from('site_events').insert({ site_id: params.id, event_type: 'app_access', event_source: 'nexus',
+      title: `${on ? 'App access turned back on' : 'App access removed'}: ${emails.join(', ')}`, summary: `By ${user.name}` }).then(() => null, () => null)
+    return NextResponse.json({ ok: true, keys: acc?.length ?? 0, passes })
   }
   if (body.action === 'do_not_invite' && ids?.length) {
     const { error } = await createServiceClient().from('residents').update({ do_not_invite: body.value === true }).eq('site_id', params.id).in('id', ids)
