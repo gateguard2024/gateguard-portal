@@ -7,8 +7,8 @@
  * (lib/app-cameras.ts); the app shows them closed until tapped (Russel, 2026-12-01).
  */
 import { NextResponse } from 'next/server'
-import { appDoors, brivoStatus, db, getAccessRows, getMobileCaller, siteDoors, tagResidentIfNew, personTypeAt } from '@/lib/mobile-resident'
-import { appDoorCameras } from '@/lib/app-cameras'
+import { brivoStatus, db, getAccessRows, getMobileCaller, siteDoors, tagResidentIfNew, personTypeAt } from '@/lib/mobile-resident'
+import { appDoorList } from '@/lib/app-cameras'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -33,21 +33,11 @@ export async function GET() {
         unit: row.unit_number,
       }
       try {
-        const allowed = await appDoors(row.site_id, await personTypeAt(row))
-        if (allowed.length === 0) return { ...base, status: 'not_set_up' as const, doors: [] }
-        const { brivo, doors } = await siteDoors(row.site_id)
+        const { doors: rowsOut } = await appDoorList(row.site_id, await personTypeAt(row))
+        if (rowsOut.length === 0) return { ...base, status: 'not_set_up' as const, doors: [] }
+        const { brivo } = await siteDoors(row.site_id)
         const status = await brivoStatus(row, brivo)
-        const live = new Set(doors.map(d => String(d.id)))
-        const onBrivo = allowed.filter(a => a.brivo_door_id && live.has(a.brivo_door_id)) // ESP32 openings: Phase 6
-        // Same camera matching as the property portal's Access page (lib/app-cameras.ts). Every door with a camera.
-        const camOf = await appDoorCameras(row.site_id, onBrivo).catch(() => ({} as Record<string, { key: string; name: string; provider: string }>))
-        const list = onBrivo
-          // Staff order (↑ ↓ on Openings); ties: guest entrances first, then by name.
-          .sort((a, b) => a.sort_order - b.sort_order || Number(b.guest_entrance) - Number(a.guest_entrance) || a.door_name.localeCompare(b.door_name))
-          .map(a => {
-            const c = camOf[a.door_id]
-            return { id: a.door_id, name: a.door_name, guest_entrance: a.guest_entrance, camera: c ? { name: c.name, stream_url: null, live: true, provider: c.provider } : null }
-          })
+        const list = rowsOut.map(d => ({ id: d.id, name: d.name, guest_entrance: d.guest_entrance, camera: d.camera ? { name: d.camera.name, stream_url: null, live: true, provider: d.camera.provider } : null }))
         return { ...base, status, doors: status === 'active' ? list : [] }
       } catch (e) {
         console.error('[mobile/me] site', row.site_id, e)

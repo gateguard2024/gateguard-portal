@@ -16,6 +16,18 @@ export function AccessGridCard({ ctx }: { ctx: SiteCtx }) {
   const [rows, setRows] = useState<{ id: string; name: string; types: string[]; guest: boolean }[] | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [preview, setPreview] = useState<{ type: string; data: Any | null; err?: string } | null>(null)
+  const [failed, setFailed] = useState<Record<string, string>>({})
+
+  async function showPreview(type: string) {
+    setPreview({ type, data: null }); setFailed({})
+    const r = await getJson(`/api/sites/${siteId}/app-preview?type=${type}`)
+    setPreview({ type, data: r.ok ? r.data : null, err: r.ok ? undefined : (r.data.error ?? 'Couldn’t load.') })
+  }
+  async function why(key: string) {
+    const r = await getJson(`/api/sites/${siteId}/app-preview?frame=${encodeURIComponent(key)}`)
+    setFailed((f) => ({ ...f, [key]: r.data?.error ?? 'No picture' }))
+  }
 
   const load = useCallback(async () => {
     const r = await getJson(`/api/sites/${siteId}/openings`)
@@ -71,6 +83,32 @@ export function AccessGridCard({ ctx }: { ctx: SiteCtx }) {
             </tbody>
           </table>
           <div style={{ fontSize: 12.5, color: MUTED, marginTop: 8 }}>A person’s type comes from People in Nexus (Brivo groups or CSV). Anyone not on the list counts as a resident.</div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 12 }}>
+            <span style={{ fontSize: 13, fontWeight: 600 }}>Preview the app as:</span>
+            {COLS.filter(([k]) => k !== 'guest').map(([k, l]) => <button key={k} type="button" className="sy-chip" aria-pressed={preview?.type === k} onClick={() => void showPreview(k)}>{l}</button>)}
+            {preview && <button type="button" className="sy-b line sm" onClick={() => setPreview(null)}>Close</button>}
+          </div>
+          {preview && (
+            <div style={{ marginTop: 10, background: '#0A192F', borderRadius: 14, padding: 14, color: '#fff', maxWidth: 420 }}>
+              {preview.err ? <div style={{ color: '#FFB4AB' }}>{preview.err}</div> : !preview.data ? <div style={{ opacity: 0.7 }}>Loading what the app gets…</div> : (
+                <>
+                  <div style={{ fontSize: 12, letterSpacing: 1.2, opacity: 0.6, marginBottom: 8 }}>MY ACCESS — IN THIS ORDER</div>
+                  {(preview.data.doors as Any[]).length === 0 && <div style={{ opacity: 0.7 }}>No doors for this type.</div>}
+                  {(preview.data.doors as Any[]).map((d, i) => (
+                    <div key={d.id} style={{ background: 'rgba(255,255,255,0.07)', borderRadius: 12, padding: 10, marginBottom: 8 }}>
+                      <div style={{ fontWeight: 600 }}>{i + 1}. {d.name}{d.guest_entrance ? <span style={{ opacity: 0.6, fontWeight: 400 }}> · guest entrance</span> : null}</div>
+                      <div style={{ fontSize: 12, opacity: 0.65, marginTop: 2 }}>{d.camera ? `Camera: ${d.camera.name} (${d.camera.provider === 'edge' ? 'Nexus Edge' : 'Eagle Eye'})` : 'No camera matched'}</div>
+                      {d.camera && (failed[d.camera.key]
+                        ? <div style={{ fontSize: 12.5, color: '#FFB4AB', marginTop: 6 }}>No picture: {failed[d.camera.key]}</div>
+                        // eslint-disable-next-line @next/next/no-img-element
+                        : <img src={`/api/sites/${siteId}/app-preview?frame=${encodeURIComponent(d.camera.key)}`} alt="" onError={() => void why(d.camera.key)} style={{ width: '100%', borderRadius: 8, marginTop: 6, aspectRatio: '16 / 9', objectFit: 'cover', background: '#000' }} />)}
+                    </div>
+                  ))}
+                  {(preview.data.left_out as Any[]).map((l) => <div key={l.name} style={{ fontSize: 12.5, color: '#FFD08A', marginTop: 4 }}>Not shown: {l.name} — {l.why}</div>)}
+                </>
+              )}
+            </div>
+          )}
         </div>
       )}
     </Card>

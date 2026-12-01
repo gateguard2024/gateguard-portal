@@ -6,7 +6,9 @@
 import { memo } from '@/lib/memo'
 import { siteVideo } from '@/lib/video'
 import { doorCameraLinks, type LinkCam } from '@/lib/door-cameras'
-import type { AppDoor } from '@/lib/mobile-resident'
+import { appDoors, siteDoors, type AppDoor } from '@/lib/mobile-resident'
+import { eagleEyePreviewFrame, eagleEyeRecentPreviewFrame, getSiteEagleEyeAccess } from '@/lib/eagle-eye'
+import { edgeImage, getSiteEdge } from '@/lib/edge'
 
 async function siteCameras(siteId: string): Promise<LinkCam[]> {
   return memo(`app-cams:${siteId}`, 5 * 60_000, async () => {
@@ -36,4 +38,48 @@ export async function appDoorCameras(siteId: string, doors: AppDoor[]): Promise<
     for (const d of rest) { const l = links[d.brivo_door_id!]; if (l) out[d.door_id] = l.camera }
   }
   return out
+}
+
+// ── Shared by the app (/api/mobile/*) and the staff preview (/api/sites/[id]/app-preview) ──
+
+export interface AppDoorRow { id: string; name: string; guest_entrance: boolean; sort_order: number; camera: { key: string; name: string; provider: string } | null }
+
+/** Exactly the doors (in order, with cameras) a person of this type sees in the app — and why any were left out. */
+export async function appDoorList(siteId: string, personType?: string): Promise<{ doors: AppDoorRow[]; left_out: { name: string; why: string }[] }> {
+  const allowed = await appDoors(siteId, personType)
+  const { doors } = await siteDoors(siteId)
+  const live = new Set(doors.map((d) => String(d.id)))
+  const left_out: { name: string; why: string }[] = []
+  const onBrivo = allowed.filter((a) => {
+    if (!a.brivo_door_id) { left_out.push({ name: a.door_name, why: 'No Brivo door linked on its Opening' }); return false }
+    if (!live.has(a.brivo_door_id)) { left_out.push({ name: a.door_name, why: 'Its Brivo door wasn’t found in Brivo' }); return false }
+    return true
+  })
+  const camOf = await appDoorCameras(siteId, onBrivo).catch(() => ({} as Record<string, LinkCam>))
+  const list = onBrivo
+    // Staff order (↑ ↓ on Openings); ties: guest entrances first, then by name.
+    .sort((a, b) => a.sort_order - b.sort_order || Number(b.guest_entrance) - Number(a.guest_entrance) || a.door_name.localeCompare(b.door_name))
+    .map((a) => {
+      const c = camOf[a.door_id]
+      return { id: a.door_id, name: a.door_name, guest_entrance: a.guest_entrance, sort_order: a.sort_order, camera: c ? { key: c.key, name: c.name, provider: c.provider } : null }
+    })
+  return { doors: list, left_out }
+}
+
+/** One fresh JPEG from a camera key ("een:<id>" | "edge:<name>"), or the reason there isn't one. */
+export async function cameraFrame(siteId: string, key: string): Promise<{ frame: Buffer } | { error: string }> {
+  if (key.startsWith('edge:')) {
+    const conn = await getSiteEdge(siteId).catch(() => null)
+    if (!conn) return { error: 'This property’s Edge box isn’t connected in Nexus.' }
+    const frame = await edgeImage(conn, siteId, key.slice(5), 6000)
+    return frame ? { frame } : { error: 'The Edge box didn’t send a picture (offline or slow link).' }
+  }
+  const deviceId = key.replace(/^een:/, '')
+  try {
+    const { token, baseHost } = await getSiteEagleEyeAccess(siteId)
+    const frame = (await eagleEyeRecentPreviewFrame(token, baseHost, deviceId, 30)) ?? (await eagleEyePreviewFrame(token, baseHost, deviceId))
+    return frame ? { frame } : { error: 'Eagle Eye didn’t send a picture for this camera.' }
+  } catch (e) {
+    return { error: `Eagle Eye: ${e instanceof Error ? e.message : 'unavailable'}` }
+  }
 }
