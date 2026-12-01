@@ -55,6 +55,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
  *  remove   { opening_id }   — jobs point at it → hidden (history kept); none → deleted
  *  reorder  { ids: string[] }
  *  resident_app { opening_id, in_resident_app?, guest_entrance? }   — GateGuard Access switches (migration 245)
+ *  move { opening_id, dir: 'up'|'down' }   — order of openings (also the order residents see in the app)
  */
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const a = await access(req, params.id)
@@ -80,7 +81,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   }
 
   const openingId = String(body.opening_id ?? '')
-  if (body.action === 'update' || body.action === 'remove' || body.action === 'resident_app') {
+  if (body.action === 'update' || body.action === 'remove' || body.action === 'resident_app' || body.action === 'move') {
     const { data: cur, error } = await db().from('site_openings').select('id').eq('id', openingId).eq('site_id', params.id).maybeSingle()
     if (error) return NextResponse.json({ error: /site_openings/.test(error.message) ? NEEDS_233 : error.message }, { status: 500 })
     if (!cur) return NextResponse.json({ error: 'Opening not found.' }, { status: 404 })
@@ -112,6 +113,22 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     if (typeof body.guest_entrance === 'boolean') upd.guest_entrance = body.guest_entrance
     const { error } = await db().from('site_openings').update(upd).eq('id', openingId).eq('site_id', params.id)
     if (error) return NextResponse.json({ error: /in_resident_app|guest_entrance/.test(error.message) ? 'Resident app switches need migration 245.' : error.message }, { status: 500 })
+    return NextResponse.json({ ok: true })
+  }
+
+  if (body.action === 'move') {
+    // Renumber this site's active openings 10, 20, 30… in their current order, then swap with the neighbour.
+    const { data: all, error } = await db().from('site_openings').select('id').eq('site_id', params.id).eq('active', true).order('sort').order('name')
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+    const list = (all ?? []).map((r) => String(r.id))
+    const i = list.indexOf(openingId)
+    const j = body.dir === 'up' ? i - 1 : i + 1
+    if (i < 0 || j < 0 || j >= list.length) return NextResponse.json({ ok: true })
+    ;[list[i], list[j]] = [list[j], list[i]]
+    for (let n = 0; n < list.length; n++) {
+      const { error: e } = await db().from('site_openings').update({ sort: (n + 1) * 10 }).eq('id', list[n]).eq('site_id', params.id)
+      if (e) return NextResponse.json({ error: e.message }, { status: 500 })
+    }
     return NextResponse.json({ ok: true })
   }
 

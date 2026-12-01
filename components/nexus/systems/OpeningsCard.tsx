@@ -61,6 +61,14 @@ export function OpeningsCard({ ctx, doors, cams, relays }: { ctx: SiteCtx; doors
     if (!r.ok) { notify(r.data.error ?? 'Couldn’t save.', false); return }
     notify(`${edit.name} saved.`); setEdit(null); void load()
   }
+  async function move(o: Opening, dir: 'up' | 'down') {
+    setBusy(true)
+    const r = await send(`/api/sites/${siteId}/openings`, 'POST', { action: 'move', opening_id: o.id, dir })
+    setBusy(false)
+    if (!r.ok) { notify(r.data.error ?? 'Couldn’t move.', false); return }
+    void load()
+  }
+
   async function setApp(o: Opening, patch: { in_resident_app?: boolean; guest_entrance?: boolean }) {
     setBusy(true)
     const r = await send(`/api/sites/${siteId}/openings`, 'POST', { action: 'resident_app', opening_id: o.id, ...patch })
@@ -68,7 +76,7 @@ export function OpeningsCard({ ctx, doors, cams, relays }: { ctx: SiteCtx; doors
     if (!r.ok) { notify(r.data.error ?? 'Couldn’t save.', false); return }
     notify(patch.in_resident_app === true ? `${o.name} now shows in the resident app.`
       : patch.in_resident_app === false ? `${o.name} hidden from the resident app.`
-      : patch.guest_entrance ? `${o.name} is a guest entrance (shown first, with its camera).` : `${o.name} is no longer a guest entrance.`)
+      : patch.guest_entrance ? `${o.name} is a guest entrance (its camera shows in the app).` : `${o.name} is no longer a guest entrance.`)
     void load()
   }
   async function remove(o: Opening) {
@@ -80,7 +88,7 @@ export function OpeningsCard({ ctx, doors, cams, relays }: { ctx: SiteCtx; doors
     setEdit(null); void load()
   }
 
-  const sub = 'Each gate, door or entrance, with its devices, cameras and controls. Techs pick one when they finish a job, so repeat visits show up on the right gate. “In app” = residents see and open it in GateGuard Access (off until switched on).'
+  const sub = 'Each gate, door or entrance, with its devices, cameras and controls. Techs pick one when they finish a job, so repeat visits show up on the right gate. “In app” = residents see and open it in GateGuard Access (off until switched on). Use ↑ ↓ to set the order they see.'
   if (err) return <Card title="Openings" sub={sub}><Note tone="red">{err}</Note></Card>
   if (!data) return <Card title="Openings" sub={sub}><div className="sy-empty">Loading…</div></Card>
   if (data.needs_migration) return <Card title="Openings" sub={sub}><Note tone="orange">Openings need migration 233.</Note></Card>
@@ -112,8 +120,14 @@ export function OpeningsCard({ ctx, doors, cams, relays }: { ctx: SiteCtx; doors
         </div>
       )}
       {openings.length === 0 ? <div className="sy-empty">{suggestions.length ? 'No openings yet — add the ones above.' : 'No openings yet. Add each gate and door at this property.'}</div>
-        : openings.map((o) => (
+        : openings.map((o, idx) => (
           <div key={o.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0', borderTop: '1px solid rgba(0,0,0,0.08)' }}>
+            {can_setup && openings.length > 1 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <button type="button" className="sy-b line sm" style={{ padding: '0 7px', lineHeight: '18px' }} disabled={busy || idx === 0} title="Move up (residents see this order in the app)" aria-label={`Move ${o.name} up`} onClick={() => void move(o, 'up')}>↑</button>
+                <button type="button" className="sy-b line sm" style={{ padding: '0 7px', lineHeight: '18px' }} disabled={busy || idx === openings.length - 1} title="Move down" aria-label={`Move ${o.name} down`} onClick={() => void move(o, 'down')}>↓</button>
+              </div>
+            )}
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 14, fontWeight: 600 }}>{o.name} <span style={{ fontWeight: 400, color: MUTED, fontSize: 12.5 }}>· {kindLabel(o.kind)}</span></div>
               <div style={{ fontSize: 12.5, color: MUTED }}>{summary(o)}</div>
@@ -129,7 +143,7 @@ export function OpeningsCard({ ctx, doors, cams, relays }: { ctx: SiteCtx; doors
                     style={f.in_resident_app ? { color: '#1E8E3E', borderColor: '#1E8E3E' } : undefined}>{f.in_resident_app ? '✓ In app' : 'In app'}</button>
                   {f.in_resident_app && (
                     <button type="button" className="sy-b line sm" disabled={busy} aria-pressed={f.guest_entrance}
-                      title="Guest entrance: shown first in the app, with its camera"
+                      title="Guest entrance: shows its camera in the app"
                       onClick={() => void setApp(o, { guest_entrance: !f.guest_entrance })}
                       style={f.guest_entrance ? { color: '#1665D8', borderColor: '#1665D8' } : undefined}>{f.guest_entrance ? '✓ Guest entrance' : 'Guest entrance'}</button>
                   )}

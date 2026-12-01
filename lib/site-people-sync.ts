@@ -1,0 +1,174 @@
+/**
+ * lib/site-people-sync.ts — one property's people from its Brivo account into the
+ * existing `residents` table (migration 246 made it per-property).
+ *
+ * Reuses lib/brivo.ts listBrivoUsersEx (already pages users, reads group membership
+ * from brivo_group_members and finds the unit from "Unit 1247 – …" groups).
+ *
+ * SAFE BY DESIGN
+ *  - Read-only on Brivo. Never emails or texts anyone (invites are Phase 3, by setting).
+ *  - New people land with invite_status 'not_invited'.
+ *  - Removals only when Brivo gave a complete list (all group memberships known and
+ *    at least one person) — a half answer never switches people off.
+ *  - People added by CSV / portal / move-in are never switched off by this sync.
+ */
+import { createServiceClient } from '@/lib/supabase'
+import { getSiteBrivoToken, listBrivoUsersEx, type BrivoUser } from '@/lib/brivo'
+
+export type PersonType = 'resident' | 'household' | 'staff' | 'vendor' | 'short_term' | 'other'
+
+export interface SiteSyncResult {
+  ok: boolean
+  error?: string
+  total: number          // people Brivo returned for this property
+  added: number          // new to Nexus
+  updated: number
+  removed: number        // no longer in Brivo → active = false
+  needsAttention: number
+  groupsPending: number  // unit/group lookups still loading — run again in a minute
+  skippedRemovals: boolean
+}
+
+/** User type from Brivo group names. A unit group means resident. */
+export function personTypeFromGroups(groups: string[]): PersonType {
+  const g = groups.map((x) => x.toLowerCase())
+  if (g.some((x) => /\bunit\s*\d/.test(x))) return 'resident'
+  if (g.some((x) => /vendor|contractor/.test(x))) return 'vendor'
+  if (g.some((x) => /staff|maintenance|manager|leasing|corporate|management|employee/.test(x))) return 'staff'
+  if (g.some((x) => /short.?term|airbnb|str\b|guest stay/.test(x))) return 'short_term'
+  return 'other'
+}
+
+function attention(u: BrivoUser, type: PersonType, dupEmails: Set<string>): string | null {
+  const email = (u.email ?? '').trim().toLowerCase()
+  if (!email) return 'no_email'
+  if (dupEmails.has(email)) return 'duplicate_email'
+  if (type === 'resident' && !u.unitNumber) return 'no_unit'
+  return null
+}
+
+async function siteOrgId(siteId: string): Promise<string | null> {
+  const { data } = await createServiceClient().from('sites')
+    .select('org_id, service_dealer_id, master_dealer_id').eq('id', siteId).maybeSingle()
+  const s = data as { org_id?: string | null; service_dealer_id?: string | null; master_dealer_id?: string | null } | null
+  return s?.org_id ?? s?.service_dealer_id ?? s?.master_dealer_id ?? null
+}
+
+export async function syncSitePeople(siteId: string): Promise<SiteSyncResult> {
+  const out: SiteSyncResult = { ok: false, total: 0, added: 0, updated: 0, removed: 0, needsAttention: 0, groupsPending: 0, skippedRemovals: false }
+  const db = createServiceClient()
+  try {
+    const orgId = await siteOrgId(siteId)
+    if (!orgId) return { ...out, error: 'This property has no owning organization set.' }
+
+    const { token, apiKey, brivoSiteId } = await getSiteBrivoToken(siteId)
+    const { users, groupsPending } = await listBrivoUsersEx(token, apiKey, brivoSiteId)
+    out.groupsPending = groupsPending
+    out.total = users.length
+
+    // Emails used by more than one person at this property → flag, don't guess.
+    const seen = new Map<string, number>()
+    for (const u of users) { const e = (u.email ?? '').trim().toLowerCase(); if (e) seen.set(e, (seen.get(e) ?? 0) + 1) }
+    const dupEmails = new Set([...seen].filter(([, n]) => n > 1).map(([e]) => e))
+
+    // Adopt legacy org-level rows (site_id null) for these people, so nothing doubles up.
+    const ids = users.map((u) => u.id)
+    for (let i = 0; i < ids.length; i += 200) {
+      await db.from('residents').update({ site_id: siteId }).eq('org_id', orgId).is('site_id', null).in('brivo_user_id', ids.slice(i, i + 200))
+    }
+
+    const { data: existing } = await db.from('residents').select('id, brivo_user_id').eq('site_id', siteId)
+    const known = new Set((existing ?? []).map((r) => String(r.brivo_user_id)))
+
+    const now = new Date().toISOString()
+    const rows = users.map((u) => {
+      const type = personTypeFromGroups(u.groupNames)
+      const need = attention(u, type, dupEmails)
+      if (need) out.needsAttention++
+      if (known.has(u.id)) out.updated++; else out.added++
+      return {
+        org_id: orgId,
+        site_id: siteId,
+        brivo_user_id: u.id,
+        first_name: u.firstName || '(Unknown)',
+        last_name: u.lastName || '',
+        email: u.email ? u.email.trim().toLowerCase() : null,
+        phone: u.phone,
+        unit_number: u.unitNumber,
+        person_type: type,
+        source: 'brivo',
+        brivo_groups: u.groupNames,
+        needs_attention: need,
+        active: u.active,
+        last_synced_at: now,
+        updated_at: now,
+      }
+    })
+    for (let i = 0; i < rows.length; i += 500) {
+      const { error } = await db.from('residents').upsert(rows.slice(i, i + 500), { onConflict: 'site_id,brivo_user_id' })
+      if (error) throw new Error(/person_type|site_id|brivo_groups/.test(error.message) ? 'People need migration 246.' : error.message)
+    }
+
+    // Removals: only on a complete answer, and only Brivo-sourced rows.
+    if (groupsPending === 0 && users.length > 0) {
+      const live = new Set(ids)
+      const { data: active } = await db.from('residents').select('id, brivo_user_id')
+        .eq('site_id', siteId).eq('source', 'brivo').eq('active', true)
+      const gone = (active ?? []).filter((r) => r.brivo_user_id && !live.has(String(r.brivo_user_id))).map((r) => r.id)
+      for (let i = 0; i < gone.length; i += 200) {
+        await db.from('residents').update({ active: false, last_synced_at: now }).in('id', gone.slice(i, i + 200))
+      }
+      out.removed = gone.length
+    } else {
+      out.skippedRemovals = true
+    }
+
+    out.ok = true
+    await db.from('sync_log').insert({ org_id: orgId, sync_type: 'brivo_site_people', status: 'success', upserted: rows.length, deactivated: out.removed, error_msg: null })
+      .then(() => null, () => null)
+    return out
+  } catch (e) {
+    return { ...out, error: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+export interface CsvPerson {
+  first_name: string; last_name: string; email?: string; phone?: string; unit?: string
+  type?: string; starts_on?: string; ends_on?: string
+}
+
+/** CSV upload (no-integration fallback). Matches by email at this property; never emails. */
+export async function importSitePeople(siteId: string, people: CsvPerson[]): Promise<{ ok: boolean; added: number; updated: number; skipped: number; error?: string }> {
+  const db = createServiceClient()
+  const orgId = await siteOrgId(siteId)
+  if (!orgId) return { ok: false, added: 0, updated: 0, skipped: 0, error: 'This property has no owning organization set.' }
+  const types: PersonType[] = ['resident', 'household', 'staff', 'vendor', 'short_term', 'other']
+  const date = (v?: string) => (v && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null)
+  let added = 0, updated = 0, skipped = 0
+  for (const p of people.slice(0, 5000)) {
+    const first = (p.first_name ?? '').trim(), last = (p.last_name ?? '').trim()
+    const email = (p.email ?? '').trim().toLowerCase() || null
+    if (!first && !last) { skipped++; continue }
+    const type = (types as string[]).includes((p.type ?? '').toLowerCase()) ? (p.type!.toLowerCase() as PersonType) : 'resident'
+    const row = {
+      org_id: orgId, site_id: siteId, first_name: first || '(Unknown)', last_name: last, email,
+      phone: (p.phone ?? '').trim() || null, unit_number: (p.unit ?? '').trim() || null,
+      person_type: type, source: 'csv', starts_on: date(p.starts_on), ends_on: date(p.ends_on),
+      needs_attention: !email ? 'no_email' : type === 'resident' && !p.unit ? 'no_unit' : null,
+      active: true, updated_at: new Date().toISOString(),
+    }
+    const match = email
+      ? await db.from('residents').select('id').eq('site_id', siteId).eq('email', email).limit(1).maybeSingle()
+      : { data: null }
+    if (match.data) {
+      const { error } = await db.from('residents').update(row).eq('id', (match.data as { id: string }).id)
+      if (error) return { ok: false, added, updated, skipped, error: error.message }
+      updated++
+    } else {
+      const { error } = await db.from('residents').insert(row)
+      if (error) return { ok: false, added, updated, skipped, error: /person_type|site_id/.test(error.message) ? 'People need migration 246.' : error.message }
+      added++
+    }
+  }
+  return { ok: true, added, updated, skipped }
+}

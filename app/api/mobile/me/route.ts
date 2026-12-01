@@ -22,7 +22,7 @@ export async function GET() {
     const siteIds = Array.from(new Set(rows.map(r => r.site_id)))
     const [{ data: sites }, { data: cams }] = await Promise.all([
       db().from('sites').select('id, name, address, city, state').in('id', siteIds.length ? siteIds : ['00000000-0000-0000-0000-000000000000']),
-      db().from('door_cameras').select('site_id, door_id, camera_name, stream_url').in('site_id', siteIds.length ? siteIds : ['00000000-0000-0000-0000-000000000000']),
+      db().from('door_cameras').select('site_id, door_id, camera_id, camera_name, stream_url').in('site_id', siteIds.length ? siteIds : ['00000000-0000-0000-0000-000000000000']),
     ])
 
     const properties = await Promise.all(rows.map(async row => {
@@ -42,15 +42,15 @@ export async function GET() {
         const list = allowed
           // The opening's Brivo door must still exist in Brivo (ESP32 openings come in Phase 6).
           .filter(a => a.brivo_door_id && live.has(a.brivo_door_id))
-          .sort((a, b) => Number(b.guest_entrance) - Number(a.guest_entrance) || a.sort_order - b.sort_order)
+          .sort((a, b) => a.sort_order - b.sort_order) // staff set this order with ↑ ↓ on Openings
           .map(a => {
-            const cam = a.guest_entrance ? (cams ?? []).find(c => c.site_id === row.site_id && c.door_id === a.brivo_door_id) : null
-            return {
-              id: a.door_id,
-              name: a.door_name,
-              guest_entrance: a.guest_entrance,
-              camera: cam ? { name: cam.camera_name, stream_url: cam.stream_url } : null,
-            }
+            // Camera: the opening's first camera, else the older door-camera link. Guest entrances only.
+            const legacy = (cams ?? []).find(c => c.site_id === row.site_id && c.door_id === a.brivo_door_id)
+            const camKey = a.camera_ids[0] ?? (legacy?.camera_id ? String(legacy.camera_id) : null)
+            const camera = a.guest_entrance && camKey
+              ? { name: legacy?.camera_name ?? `${a.door_name} camera`, stream_url: legacy?.stream_url ?? null, live: true, provider: camKey.startsWith('edge:') ? 'edge' : 'een' }
+              : null
+            return { id: a.door_id, name: a.door_name, guest_entrance: a.guest_entrance, camera }
           })
         return { ...base, status, doors: status === 'active' ? list : [] }
       } catch (e) {
