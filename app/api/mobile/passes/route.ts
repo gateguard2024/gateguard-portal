@@ -7,7 +7,7 @@
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { db, getAccessRows, getMobileCaller } from '@/lib/mobile-resident'
-import { cancelPass, createPass, getGuestSettings, listPasses, type HostType } from '@/lib/passes'
+import { cancelPass, createPass, getGuestSettings, listPasses, passDoors, type HostType } from '@/lib/passes'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -30,7 +30,8 @@ export async function GET(req: NextRequest) {
   const s = await getGuestSettings(siteId)
   const rule = s.rules[h.hostType] ?? { allow: false, max_days: 1, max_active: 0 }
   const passes = await listPasses(siteId, { hostEmail: h.row.email, limit: 50 })
-  return NextResponse.json({ host_type: h.hostType, rule: { ...rule, allow: rule.allow && !!s.brivo_groups.guest }, passes })
+  const doors = await passDoors(siteId, 'guest')
+  return NextResponse.json({ host_type: h.hostType, rule: { ...rule, allow: rule.allow && doors.length > 0 }, passes })
 }
 
 export async function POST(req: NextRequest) {
@@ -44,7 +45,7 @@ export async function POST(req: NextRequest) {
   }
   const r = await createPass({
     siteId, type: 'guest', firstName: String(b.first_name ?? ''), lastName: String(b.last_name ?? ''), email: b.email ?? null, phone: b.phone ?? null,
-    startsAt: String(b.starts_at ?? ''), endsAt: String(b.ends_at ?? ''),
+    startsAt: String(b.starts_at ?? ''), endsAt: String(b.ends_at ?? ''), baseUrl: req.nextUrl.origin,
     host: { kind: 'app', userId: h.caller.userId, name: h.caller.name || `${h.row.first_name ?? ''} ${h.row.last_name ?? ''}`.trim(), email: h.row.email, hostType: h.hostType, residentId: h.residentId, unit: h.unit },
   })
   return NextResponse.json(r, { status: r.ok ? 200 : 400 })

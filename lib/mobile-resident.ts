@@ -47,11 +47,13 @@ export async function getAccessRows(caller: MobileCaller): Promise<AccessRow[]> 
   if (caller.emails.length === 0) return []
   const { data, error } = await db()
     .from('resident_app_access')
-    .select('id, site_id, email, first_name, last_name, unit_number, brivo_user_id, clerk_user_id')
+    .select('*')
     .in('email', caller.emails)
     .eq('active', true)
   if (error) throw new Error(`resident_app_access lookup failed: ${error.message}`)
-  const rows = (data ?? []) as AccessRow[]
+  // Vendor / staff passes end on their own (migration 249 ends_at).
+  const now = Date.now()
+  const rows = ((data ?? []) as (AccessRow & { ends_at?: string | null })[]).filter(r => !r.ends_at || new Date(r.ends_at).getTime() > now)
   const toLink = rows.filter(r => r.clerk_user_id !== caller.userId).map(r => r.id)
   if (toLink.length) {
     await db().from('resident_app_access')

@@ -33,7 +33,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   const isDesignCanvas = pathname.startsWith('/design/floor-plans') // evolved design tool — full-screen, own rail
   const isPortal     = pathname.startsWith('/portal') // customer-facing client portal — branded, standalone
   const isLegal      = pathname.startsWith('/privacy') || pathname.startsWith('/terms') // public legal pages
-  const isMoveIn     = pathname.startsWith('/move-in/') || pathname === '/app' // resident move-in + app link — public, own chrome
+  const isMoveIn     = pathname.startsWith('/move-in/') || pathname === '/app' || pathname.startsWith('/pass/') // resident move-in, app link, guest pass — public, own chrome
   const isDealerAdmin = pathname.startsWith('/admin/dealers') // dealer network — steel, full-screen, own chrome
   // Public no-login pages people reach from a link or QR code — never show Nexus chrome:
   // unit QR label (/a/), outside-vendor job link (/v/), property service request form (/request/)

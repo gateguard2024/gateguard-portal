@@ -3,7 +3,8 @@
  * Systems → People → "Passes": send a pass to a guest, vendor, staff member or short-term renter;
  * set which user types may send guest passes from the app and for how long; approve re-invites of
  * expired guests. API: /api/sites/[id]/passes (lib/passes.ts, migration 248).
- * Brivo emails the pass to the person ONLY when staff press Send here (or a resident sends one in the app).
+ * No Brivo passes (decided 2026-12-01): guests + short-term renters get a GateGuard link pass by email;
+ * vendors + staff get the GateGuard Access app until the end date. Sent ONLY when someone presses Send.
  */
 import React, { useCallback, useEffect, useState } from 'react'
 import { type Any, Card, Field, MUTED, Note, Sheet, fmtWhen, getJson, send, type SiteCtx } from './shared'
@@ -41,10 +42,11 @@ export function PassesCard({ ctx }: { ctx: SiteCtx }) {
   if (err) return <Card title="Passes" sub={sub}><Note tone={/248/.test(err) ? 'orange' : 'red'}>{err}</Note></Card>
   if (!data) return <Card title="Passes" sub={sub}><div className="sy-empty">Loading…</div></Card>
   const s = data.settings as Any
-  const groups = data.groups as { id: string; name: string }[]
+  const doors = data.doors as { id: string; name: string; guest_access: boolean; in_app: boolean }[]
   const passes = (data.passes as Any[]).filter((p) => filter === 'all' || p.status === 'active')
   const locks = data.locks as Any[]
-  const noGroups = !s.brivo_groups?.guest
+  const guestDoors = doors.filter((d) => d.guest_access)
+  const noGroups = guestDoors.length === 0
 
   return (
     <Card title="Passes" sub={sub}
@@ -52,22 +54,20 @@ export function PassesCard({ ctx }: { ctx: SiteCtx }) {
         <button type="button" className="sy-b line sm" onClick={() => setShowSettings((v) => !v)}>{showSettings ? 'Close settings' : 'Settings'}</button>
         <button type="button" className="sy-b pri sm" onClick={() => setForm({ type: 'guest', first_name: '', last_name: '', email: '', phone: '', from: day(new Date()), to: day(new Date(Date.now() + 7 * 86400000)), note: '' })}>Send a pass</button>
       </div>}>
-      {noGroups && !showSettings && <Note tone="orange">First pick which Brivo group (doors) each kind of pass uses — press <b>Settings</b>.</Note>}
+      {noGroups && !showSettings && <Note tone="orange">Pick which gates and doors guests can open — press <b>Settings</b>.</Note>}
 
       {showSettings && (
         <div style={{ background: '#F5F5F7', borderRadius: 12, padding: '12px 14px', marginBottom: 12, display: 'grid', gap: 14 }}>
           <div>
-            <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 6 }}>Which doors each pass opens (Brivo group)</div>
-            {(['guest', 'vendor', 'staff', 'short_term'] as const).map((t) => (
-              <div key={t} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 0' }}>
-                <span style={{ width: 150, fontSize: 13.5 }}>{PASS_LABEL[t]}</span>
-                <select className="sy-in" style={{ maxWidth: 320 }} value={s.brivo_groups?.[t] ?? ''} disabled={busy}
-                  onChange={(e) => void post({ action: 'settings', brivo_groups: { [t]: e.target.value } }, `${PASS_LABEL[t]} passes use that group.`)}>
-                  <option value="">— pick a group —</option>
-                  {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
-                </select>
-              </div>
-            ))}
+            <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 2 }}>Doors guests can open</div>
+            <div style={{ fontSize: 12.5, color: MUTED, marginBottom: 6 }}>Tick each gate or door a guest pass opens. Short-term renters open every door that’s in the app; vendors and staff use the app.</div>
+            {doors.length === 0 ? <div style={{ fontSize: 13, color: MUTED }}>No openings with a Brivo door yet — set them up in Systems → Setup → Openings.</div>
+              : doors.map((d) => (
+                <label key={d.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0', fontSize: 13.5, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={d.guest_access} disabled={busy} onChange={(e) => void post({ action: 'guest_door', opening_id: d.id, on: e.target.checked }, e.target.checked ? `Guests can open ${d.name}.` : `Guests can no longer open ${d.name}.`)} />
+                  {d.name}{d.in_app ? <span style={{ color: MUTED, fontSize: 12 }}> · in app</span> : null}
+                </label>
+              ))}
           </div>
           <div>
             <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 2 }}>Who can send guest passes from the app</div>
@@ -129,12 +129,12 @@ export function PassesCard({ ctx }: { ctx: SiteCtx }) {
       ))}
 
       {form && (
-        <Sheet title="Send a pass" sub="Brivo emails the pass to them when you press Send." onClose={() => setForm(null)} locked={busy}>
+        <Sheet title="Send a pass" sub={form.type === 'vendor' || form.type === 'staff' ? 'They get an email to download GateGuard Access. Their key stops at the end date.' : 'They get an email with their pass link — no app needed.'} onClose={() => setForm(null)} locked={busy}>
           <div style={{ display: 'grid', gap: 12 }}>
             <div className="sy-chips">
               {(['guest', 'vendor', 'staff', 'short_term'] as const).map((t) => <button key={t} type="button" className="sy-chip" aria-pressed={form.type === t} onClick={() => setForm({ ...form, type: t })}>{PASS_LABEL[t]}</button>)}
             </div>
-            {!s.brivo_groups?.[form.type] && <Note tone="orange">Pick a Brivo group for {PASS_LABEL[form.type]} passes in Settings first.</Note>}
+            {form.type === 'guest' && noGroups && <Note tone="orange">Pick the doors guests can open in Settings first.</Note>}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
               <Field label="First name"><input className="sy-in" value={form.first_name} onChange={(e) => setForm({ ...form, first_name: e.target.value })} /></Field>
               <Field label="Last name"><input className="sy-in" value={form.last_name} onChange={(e) => setForm({ ...form, last_name: e.target.value })} /></Field>
@@ -146,7 +146,7 @@ export function PassesCard({ ctx }: { ctx: SiteCtx }) {
             <Field label="Note (optional)"><input className="sy-in" value={form.note} placeholder="e.g. ABC Plumbing — unit 1247 leak" onChange={(e) => setForm({ ...form, note: e.target.value })} /></Field>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button type="button" className="sy-b line" disabled={busy} onClick={() => setForm(null)}>Cancel</button>
-              <button type="button" className="sy-b pri" disabled={busy || !form.first_name || !form.email || !s.brivo_groups?.[form.type]}
+              <button type="button" className="sy-b pri" disabled={busy || !form.first_name || !form.email || (form.type === 'guest' && noGroups)}
                 onClick={async () => {
                   const ok = await post({
                     action: 'create', type: form.type, first_name: form.first_name, last_name: form.last_name, email: form.email, phone: form.phone, note: form.note,

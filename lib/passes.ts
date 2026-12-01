@@ -4,12 +4,17 @@
  *  - Residents / household / vendors send GUEST passes from the app only if their user type is allowed,
  *    for no longer than the property's max days, and no more than max active at once.
  *  - A guest whose pass ran out is LOCKED: no host can send them a new pass until staff approve.
- *  - The pass is a Brivo Mobile Pass in the Brivo group the property picked for that kind of pass,
- *    dated from → to. Brivo emails the pass to the person — only when someone presses Send.
+ *  - No Brivo Mobile Passes (decided 2026-12-01). Guests and short-term renters get a GateGuard LINK
+ *    pass (/pass/<token>) checked on every open; vendors and staff get the GateGuard Access app with an
+ *    end date. Brivo is only the door hardware we open through its API. We email the pass — only when
+ *    someone presses Send.
  * Nothing here runs on a timer; expiry is worked out when passes are listed or created.
  */
 import { createServiceClient } from '@/lib/supabase'
-import { assignBrivoUserToGroup, createBrivoUser, getSiteBrivoToken, resendBrivoMobilePass, revokeBrivoMobilePass } from '@/lib/brivo'
+import { getSiteBrivoToken, unlockBrivoDoor } from '@/lib/brivo'
+import { sendEmail } from '@/lib/email-sender'
+import { ensureResidentLogin } from '@/lib/resident-login'
+import { sendResidentWelcome } from '@/lib/resident-welcome-send'
 
 export type PassType = 'guest' | 'vendor' | 'staff' | 'short_term'
 export type HostType = 'resident' | 'household' | 'vendor' | 'short_term' | 'staff'
@@ -92,6 +97,7 @@ export interface NewPass {
   firstName: string; lastName?: string; email?: string | null; phone?: string | null
   startsAt: string; endsAt: string
   note?: string | null
+  baseUrl?: string
   host: { kind: 'staff'; userId: string; name: string } |
         { kind: 'app'; userId: string; name: string; email: string; hostType: HostType; residentId: string | null; unit: string | null }
 }
@@ -127,39 +133,31 @@ export async function createPass(n: NewPass): Promise<{ ok: true; id: string } |
     return { ok: false, error: `Passes can be up to ${s.staff_max_days} days.` }
   }
 
-  const groupId = s.brivo_groups[n.type]
-  if (!groupId) return { ok: false, error: `The office hasn’t picked which doors ${n.type === 'guest' ? 'guests' : n.type.replace('_', '-') + 's'} can use yet (Passes → Settings).`, code: 'no_group' }
+  // Where a link pass works: guests → doors ticked for guests; short-term → every door in the app.
+  if (n.type === 'guest' && !(await passDoors(n.siteId, 'guest')).length)
+    return { ok: false, error: 'The office hasn’t picked which doors guests can open yet (Passes → Settings).', code: 'no_doors' }
 
-  // Brivo: reuse this person's Brivo user from an earlier pass, else make one in the group. Then a dated Mobile Pass.
-  let brivoUserId: string | null = null
-  try {
-    const { token, apiKey } = await getSiteBrivoToken(n.siteId)
-    const { data: prev } = await db().from('guest_passes').select('brivo_user_id').eq('site_id', n.siteId).eq('guest_key', key)
-      .not('brivo_user_id', 'is', null).order('created_at', { ascending: false }).limit(1).maybeSingle()
-    if (prev?.brivo_user_id) {
-      brivoUserId = String(prev.brivo_user_id)
-      await assignBrivoUserToGroup(token, apiKey, groupId, brivoUserId).catch(() => null) // already in it = fine
-    } else {
-      brivoUserId = (await createBrivoUser(token, apiKey, { firstName: first, lastName: last || first, email, phone, groupId })).id
-    }
-    await resendBrivoMobilePass(token, apiKey, brivoUserId, email, { from: start.toISOString(), to: end.toISOString() })
-  } catch (e) {
-    return { ok: false, error: `Brivo didn’t accept the pass: ${e instanceof Error ? e.message : e}` }
-  }
-
-  // Staff / vendor / short-term passes are people at the property too (People list, end date).
+  // Vendors and staff: the GateGuard Access app with an end date (no Brivo pass).
   let personId: string | null = null
-  if (n.type !== 'guest') {
+  let accessId: string | null = null
+  if (n.type === 'vendor' || n.type === 'staff') {
     const { data: site } = await db().from('sites').select('org_id').eq('id', n.siteId).maybeSingle()
     const { data: existing } = await db().from('residents').select('id').eq('site_id', n.siteId).eq('email', email).limit(1).maybeSingle()
     const person = {
       org_id: site?.org_id, site_id: n.siteId, first_name: first, last_name: last, email, phone,
-      person_type: n.type, source: 'portal', brivo_user_id: brivoUserId, active: true,
+      person_type: n.type, source: 'portal', active: true, invite_status: 'set_up',
       starts_on: start.toISOString().slice(0, 10), ends_on: end.toISOString().slice(0, 10), updated_at: new Date().toISOString(),
     }
     const r = existing ? await db().from('residents').update(person).eq('id', existing.id).select('id').single()
       : await db().from('residents').insert(person).select('id').single()
     personId = r.data?.id ?? null
+    const clerkId = await ensureResidentLogin({ email, phone, firstName: first, lastName: last })
+    const { data: acc, error: aErr } = await db().from('resident_app_access').upsert({
+      site_id: n.siteId, email, first_name: first, last_name: last, active: true, ends_at: end.toISOString(),
+      person_type: n.type, clerk_user_id: clerkId, updated_at: new Date().toISOString(),
+    }, { onConflict: 'site_id,email' }).select('id').single()
+    if (aErr || !acc) return { ok: false, error: aErr?.message ?? 'Couldn’t turn on app access.' }
+    accessId = acc.id
   }
 
   const host = n.host
@@ -167,10 +165,14 @@ export async function createPass(n: NewPass): Promise<{ ok: true; id: string } |
     site_id: n.siteId, pass_type: n.type, host_kind: host.kind, host_name: host.name, host_user_id: host.userId,
     host_email: host.kind === 'app' ? host.email : null, host_resident_id: host.kind === 'app' ? host.residentId : null,
     host_type: host.kind === 'app' ? host.hostType : 'staff', unit_number: host.kind === 'app' ? host.unit : null,
-    first_name: first, last_name: last, email, phone, guest_key: key, person_id: personId,
-    brivo_user_id: brivoUserId, brivo_group_id: groupId, starts_at: start.toISOString(), ends_at: end.toISOString(), note: n.note ?? null,
-  }).select('id').single()
-  if (error || !data) return { ok: false, error: error?.message ?? 'Saved in Brivo but not in Nexus.' }
+    first_name: first, last_name: last, email, phone, guest_key: key, person_id: personId, access_id: accessId,
+    starts_at: start.toISOString(), ends_at: end.toISOString(), note: n.note ?? null,
+  }).select('id, token').single()
+  if (error || !data) return { ok: false, error: error?.message ?? 'Couldn’t save the pass.' }
+
+  // Deliver it: link pass by email (guests, short-term), or the app's key-ready email (vendors, staff).
+  if (accessId) await sendResidentWelcome(accessId).catch(() => null)
+  else await emailPass(n.siteId, data.token, { first, email, start, end, host: n.host.name, type: n.type, baseUrl: n.baseUrl }).catch(() => null)
 
   // A staff pass for a locked guest counts as the office approving them.
   if (host.kind === 'staff' && n.type === 'guest') {
@@ -182,23 +184,119 @@ export async function createPass(n: NewPass): Promise<{ ok: true; id: string } |
     title: `${n.type === 'guest' ? 'Guest' : n.type === 'short_term' ? 'Short-term' : n.type[0].toUpperCase() + n.type.slice(1)} pass: ${first} ${last}`.trim(),
     description: `${host.name}${host.kind === 'app' ? ' (app)' : ''} sent a pass ${start.toLocaleDateString('en-US')} – ${end.toLocaleDateString('en-US')}`,
     summary: `Pass by ${host.name}`,
-    metadata: { pass_id: data.id, brivo_user_id: brivoUserId, pass_type: n.type, from: start.toISOString(), to: end.toISOString() },
+    metadata: { pass_id: data.id, pass_type: n.type, from: start.toISOString(), to: end.toISOString() },
   }).then(() => null, () => null)
   return { ok: true, id: data.id }
 }
 
 export async function cancelPass(siteId: string, passId: string, by: string, onlyHostEmail?: string): Promise<{ ok: boolean; error?: string }> {
-  let q = db().from('guest_passes').select('id, brivo_user_id, status, host_email').eq('id', passId).eq('site_id', siteId)
+  let q = db().from('guest_passes').select('id, status, access_id').eq('id', passId).eq('site_id', siteId)
   if (onlyHostEmail) q = q.eq('host_email', onlyHostEmail)
   const { data: p } = await q.maybeSingle()
   if (!p) return { ok: false, error: 'Pass not found.' }
   if (p.status !== 'active') return { ok: true }
-  if (p.brivo_user_id) {
-    try { const { token, apiKey } = await getSiteBrivoToken(siteId); await revokeBrivoMobilePass(token, apiKey, String(p.brivo_user_id)) }
-    catch (e) { return { ok: false, error: `Brivo: ${e instanceof Error ? e.message : e}` } }
-  }
   await db().from('guest_passes').update({ status: 'cancelled', cancelled_by: by, cancelled_at: new Date().toISOString() }).eq('id', passId)
+  if (p.access_id) await db().from('resident_app_access').update({ active: false, updated_at: new Date().toISOString() }).eq('id', p.access_id)
   return { ok: true }
+}
+
+// ── GateGuard link pass ──────────────────────────────────────────────────────
+
+export interface PassDoor { id: string; name: string; brivo_door_id: string }
+
+/** Doors a link pass opens: guests → openings ticked for guests; short-term → every opening in the app. */
+export async function passDoors(siteId: string, type: string): Promise<PassDoor[]> {
+  let q = db().from('site_openings').select('id, name, brivo_door_ids, sort').eq('site_id', siteId).eq('active', true).order('sort')
+  q = type === 'short_term' ? q.eq('in_resident_app', true) : q.eq('guest_access', true)
+  const { data } = await q
+  return (data ?? []).filter((o) => Array.isArray(o.brivo_door_ids) && o.brivo_door_ids.length)
+    .map((o) => ({ id: String(o.id), name: String(o.name), brivo_door_id: String(o.brivo_door_ids[0]) }))
+}
+
+/** All openings with a Brivo door, and whether guests may use each (Passes → Settings). */
+export async function guestDoorChoices(siteId: string) {
+  const { data } = await db().from('site_openings').select('id, name, brivo_door_ids, guest_access, in_resident_app')
+    .eq('site_id', siteId).eq('active', true).order('sort').order('name')
+  return (data ?? []).filter((o) => Array.isArray(o.brivo_door_ids) && o.brivo_door_ids.length)
+    .map((o) => ({ id: String(o.id), name: String(o.name), guest_access: o.guest_access === true, in_app: o.in_resident_app === true }))
+}
+
+export async function setGuestDoor(siteId: string, openingId: string, on: boolean) {
+  const { error } = await db().from('site_openings').update({ guest_access: on, updated_at: new Date().toISOString() }).eq('id', openingId).eq('site_id', siteId)
+  return error ? { error: /guest_access/.test(error.message) ? 'Guest doors need migration 249.' : error.message } : {}
+}
+
+type PassRow = { id: string; site_id: string; pass_type: string; first_name: string; starts_at: string; ends_at: string; status: string; open_count: number }
+
+async function passByToken(token: string): Promise<PassRow | null> {
+  if (!/^[a-f0-9]{64}$/.test(token)) return null
+  const { data } = await db().from('guest_passes').select('id, site_id, pass_type, first_name, starts_at, ends_at, status, open_count').eq('token', token).maybeSingle()
+  return (data as PassRow) ?? null
+}
+
+function passState(p: PassRow): 'active' | 'not_yet' | 'ended' | 'cancelled' {
+  if (p.status === 'cancelled') return 'cancelled'
+  const now = Date.now()
+  if (p.status === 'expired' || new Date(p.ends_at).getTime() <= now) return 'ended'
+  if (new Date(p.starts_at).getTime() > now) return 'not_yet'
+  return 'active'
+}
+
+/** What the guest's pass page shows. */
+export async function passView(token: string) {
+  const p = await passByToken(token)
+  if (!p) return null
+  const { data: site } = await db().from('sites').select('name, primary_contact_phone').eq('id', p.site_id).maybeSingle()
+  const state = passState(p)
+  return {
+    first_name: p.first_name, property: site?.name ?? 'Your community', office_phone: site?.primary_contact_phone ?? null,
+    starts_at: p.starts_at, ends_at: p.ends_at, state,
+    doors: state === 'active' ? (await passDoors(p.site_id, p.pass_type)).map((d) => ({ id: d.id, name: d.name })) : [],
+  }
+}
+
+/** Open one door with a link pass. Re-checks the pass, its dates and the door on every tap. */
+export async function openWithPass(token: string, openingId: string): Promise<{ ok: boolean; error?: string; door?: string }> {
+  const p = await passByToken(token)
+  if (!p) return { ok: false, error: 'This pass isn’t valid.' }
+  const state = passState(p)
+  if (state !== 'active') return { ok: false, error: state === 'not_yet' ? 'This pass hasn’t started yet.' : state === 'cancelled' ? 'This pass was cancelled.' : 'This pass has ended.' }
+  const door = (await passDoors(p.site_id, p.pass_type)).find((d) => d.id === openingId)
+  if (!door) return { ok: false, error: 'This pass doesn’t open that door.' }
+  try {
+    const { token: bt, apiKey } = await getSiteBrivoToken(p.site_id)
+    await unlockBrivoDoor(bt, apiKey, door.brivo_door_id)
+  } catch (e) {
+    console.error('[pass open]', p.site_id, e instanceof Error ? e.message : e)
+    return { ok: false, error: 'The door didn’t respond. Try again.' }
+  }
+  await db().from('guest_passes').update({ open_count: p.open_count + 1, last_open_at: new Date().toISOString() }).eq('id', p.id)
+  await db().from('site_events').insert({
+    site_id: p.site_id, event_type: 'guest_pass_open', event_source: 'nexus',
+    title: `${p.first_name} opened ${door.name}`, summary: 'Guest pass', metadata: { pass_id: p.id, opening_id: door.id },
+  }).then(() => null, () => null)
+  return { ok: true, door: door.name }
+}
+
+async function emailPass(siteId: string, token: string, m: { first: string; email: string; start: Date; end: Date; host: string; type: string; baseUrl?: string }) {
+  const { data: site } = await db().from('sites').select('name').eq('id', siteId).maybeSingle()
+  const base = m.baseUrl || process.env.NEXT_PUBLIC_APP_URL || 'https://portal.gateguard.co'
+  const url = `${base.replace(/\/$/, '')}/pass/${token}`
+  const property = site?.name ?? 'your community'
+  const d = (x: Date) => x.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'America/New_York' })
+  const esc = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const html = `<div style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;max-width:520px;margin:0 auto;background:#F2F4F8;padding:20px">
+  <div style="background:#0A192F;border-radius:14px 14px 0 0;padding:26px 28px;color:#fff">
+    <div style="font-size:12px;letter-spacing:2px;opacity:.7">GATEGUARD</div>
+    <div style="font-size:24px;font-weight:600;margin-top:14px">Hi ${esc(m.first)}, here’s your pass.</div>
+    <div style="opacity:.75;margin-top:6px">${esc(m.host)} invited you to ${esc(property)} · ${d(m.start)} – ${d(m.end)}</div>
+    <a href="${url}" style="display:inline-block;margin-top:20px;background:#1665D8;color:#fff;text-decoration:none;border-radius:10px;padding:13px 24px;font-weight:600">Open my pass</a>
+  </div>
+  <div style="background:#fff;border-radius:0 0 14px 14px;padding:20px 28px;color:#475569;font-size:14px;line-height:20px">
+    At the gate, open this link on your phone and swipe to open. No app needed. Save this email — the same link works every visit until your pass ends.<br><br>
+    <span style="font-size:12px">This link is just for you. Please don’t share it.</span>
+  </div></div>`
+  return sendEmail({ to: m.email, subject: `Your gate pass for ${property}`, html })
 }
 
 export async function decideLock(siteId: string, lockId: string, status: 'approved' | 'denied', by: string, note?: string | null) {

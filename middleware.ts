@@ -102,6 +102,9 @@ function isBypassPath(pathname: string): boolean {
     pathname.startsWith('/move-in/') ||
     // One public link for the resident app (sends phones to the right store)
     pathname === '/app' ||
+    // GateGuard guest pass — the 64-hex token IS the credential (lib/passes.ts).
+    /^\/pass\/[a-f0-9]{64}$/.test(pathname) ||
+    /^\/api\/pass\/[a-f0-9]{64}$/.test(pathname) ||
     /^\/api\/move-in\/[a-f0-9]{48}(\/|$)/.test(pathname) ||
     // Public Nexus Document Portal — external no-login document pages (slug + token credential)
     pathname.startsWith('/document/') ||
