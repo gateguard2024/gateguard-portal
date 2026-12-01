@@ -108,6 +108,8 @@ export interface AppDoor {
   sort_order: number
   /** User types allowed to see/open it (migration 250). */
   app_types: string[]
+  /** Camera in the app (migration 251): null = automatic, 'none', or a camera key. */
+  app_camera: string | null
 }
 
 /**
@@ -129,6 +131,7 @@ export async function appDoors(siteId: string, personType?: string): Promise<App
     guest_entrance: o.guest_entrance === true,
     sort_order: Number(o.sort ?? 0),
     app_types: Array.isArray(o.app_types) ? o.app_types.map(String) : ['resident', 'household', 'staff', 'vendor', 'short_term'],
+    app_camera: typeof o.app_camera === 'string' && o.app_camera ? o.app_camera : null,
   })).filter((d) => !personType || d.app_types.includes(personType))
 }
 

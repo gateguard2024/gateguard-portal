@@ -13,7 +13,8 @@ const ALL = ['resident', 'household', 'staff', 'vendor', 'short_term']
 
 export function AccessGridCard({ ctx }: { ctx: SiteCtx }) {
   const { siteId, notify } = ctx
-  const [rows, setRows] = useState<{ id: string; name: string; types: string[]; guest: boolean }[] | null>(null)
+  const [rows, setRows] = useState<{ id: string; name: string; types: string[]; guest: boolean; cam: string | null }[] | null>(null)
+  const [cams, setCams] = useState<{ key: string; name: string; provider: string }[]>([])
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [preview, setPreview] = useState<{ type: string; data: Any | null; err?: string } | null>(null)
@@ -37,11 +38,22 @@ export function AccessGridCard({ ctx }: { ctx: SiteCtx }) {
     if (Object.values(flags).some((f) => f.app_types === null)) { setErr('Run migration 250 to choose who can open each door.'); return }
     setErr(null)
     setRows((r.data.openings as Any[]).filter((o) => flags[o.id]?.in_resident_app)
-      .map((o) => ({ id: o.id, name: o.name, types: flags[o.id].app_types ?? ALL, guest: flags[o.id].guest_access === true })))
+      .map((o) => ({ id: o.id, name: o.name, types: flags[o.id].app_types ?? ALL, guest: flags[o.id].guest_access === true, cam: flags[o.id].app_camera })))
   }, [siteId])
   useEffect(() => { void load() }, [load])
+  useEffect(() => { void getJson(`/api/sites/${siteId}/app-preview?cameras=1`).then((r) => setCams(Array.isArray(r.data.cameras) ? r.data.cameras : [])) }, [siteId])
 
-  async function toggle(row: { id: string; name: string; types: string[]; guest: boolean }, col: string) {
+  async function setCamera(row: { id: string; name: string }, value: string) {
+    setBusy(true)
+    const r = await send(`/api/sites/${siteId}/openings`, 'POST', { action: 'access', opening_id: row.id, app_camera: value || null })
+    setBusy(false)
+    if (!r.ok) { notify(r.data.error ?? 'Couldn’t save.', false); return }
+    notify(value === 'none' ? `${row.name}: no camera in the app.` : value ? `${row.name}: camera set.` : `${row.name}: camera picked automatically.`)
+    void load()
+    if (preview) void showPreview(preview.type)
+  }
+
+  async function toggle(row: { id: string; name: string; types: string[]; guest: boolean; cam: string | null }, col: string) {
     const body: Any = { action: 'access', opening_id: row.id }
     if (col === 'guest') body.guest_access = !row.guest
     else body.app_types = row.types.includes(col) ? row.types.filter((t) => t !== col) : [...row.types, col]
@@ -52,7 +64,7 @@ export function AccessGridCard({ ctx }: { ctx: SiteCtx }) {
     void load()
   }
 
-  const sub = 'Tick who can see and open each door in the app. Guests = the doors a guest pass opens. Saves as you tick; the app updates on its next refresh.'
+  const sub = 'Tick who can see and open each door in the app, and pick the camera it shows (Automatic, None or a camera). Guests = the doors a guest pass opens. Saves as you go; the app updates on its next refresh.'
   if (err) return <Card title="Who can open what" sub={sub}><Note tone="orange">{err}</Note></Card>
   if (!rows) return <Card title="Who can open what" sub={sub}><div className="sy-empty">Loading…</div></Card>
   return (
@@ -64,6 +76,7 @@ export function AccessGridCard({ ctx }: { ctx: SiteCtx }) {
               <tr>
                 <th style={{ textAlign: 'left', padding: '6px 8px', fontWeight: 600 }}>Door</th>
                 {COLS.map(([k, l]) => <th key={k} style={{ padding: '6px 8px', fontWeight: 600, color: k === 'guest' ? '#1665D8' : undefined }}>{l}</th>)}
+                <th style={{ textAlign: 'left', padding: '6px 8px', fontWeight: 600 }}>Camera in app</th>
               </tr>
             </thead>
             <tbody>
@@ -78,6 +91,15 @@ export function AccessGridCard({ ctx }: { ctx: SiteCtx }) {
                       </td>
                     )
                   })}
+                  <td style={{ padding: '6px 8px' }}>
+                    {r.cam === null ? <span style={{ fontSize: 12, color: MUTED }}>Run migration 251</span> : (
+                      <select className="sy-in" style={{ minWidth: 170 }} value={r.cam} disabled={busy} onChange={(e) => void setCamera(r, e.target.value)}>
+                        <option value="">Automatic</option>
+                        <option value="none">None</option>
+                        {cams.map((c) => <option key={c.key} value={c.key}>{c.name}{c.provider === 'edge' ? ' (Edge)' : ''}</option>)}
+                      </select>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

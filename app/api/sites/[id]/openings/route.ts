@@ -43,6 +43,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     const app_flags = flags.error || !(flags.data ?? []).some((f) => 'in_resident_app' in f) ? null : Object.fromEntries((flags.data ?? []).map((f) => [f.id, {
       in_resident_app: f.in_resident_app === true, guest_entrance: f.guest_entrance === true,
       guest_access: f.guest_access === true, app_types: Array.isArray(f.app_types) ? f.app_types : null,
+      app_camera: 'app_camera' in f ? (f.app_camera ?? '') : null,
     }]))
     return NextResponse.json({ openings, assets: assets.data ?? [], suggestions, can_setup: a.setup, needs_migration: false, app_flags })
   } catch (e) {
@@ -125,8 +126,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     const TYPES = ['resident', 'household', 'staff', 'vendor', 'short_term']
     if (Array.isArray(body.app_types)) upd.app_types = (body.app_types as unknown[]).map(String).filter((t) => TYPES.includes(t))
     if (typeof body.guest_access === 'boolean') upd.guest_access = body.guest_access
+    if (body.app_camera !== undefined) upd.app_camera = typeof body.app_camera === 'string' && /^(none|een:[\w-]+|edge:[\w.-]+)$/.test(body.app_camera) ? body.app_camera : null
     const { error } = await db().from('site_openings').update(upd).eq('id', openingId).eq('site_id', params.id)
-    if (error) return NextResponse.json({ error: /app_types|guest_access/.test(error.message) ? 'Needs migrations 249 and 250.' : error.message }, { status: 500 })
+    if (error) return NextResponse.json({ error: /app_types|guest_access|app_camera/.test(error.message) ? 'Needs migrations 249–251.' : error.message }, { status: 500 })
     return NextResponse.json({ ok: true })
   }
 

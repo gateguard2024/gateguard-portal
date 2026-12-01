@@ -10,7 +10,7 @@ import { appDoors, siteDoors, type AppDoor } from '@/lib/mobile-resident'
 import { eagleEyePreviewFrame, eagleEyeRecentPreviewFrame, getSiteEagleEyeAccess } from '@/lib/eagle-eye'
 import { edgeImage, getSiteEdge } from '@/lib/edge'
 
-async function siteCameras(siteId: string): Promise<LinkCam[]> {
+export async function siteCameras(siteId: string): Promise<LinkCam[]> {
   return memo(`app-cams:${siteId}`, 5 * 60_000, async () => {
     const r = await siteVideo(siteId, new URLSearchParams({ view: 'cameras' }), { userId: 'resident-app' }).catch(() => null)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -22,17 +22,26 @@ async function siteCameras(siteId: string): Promise<LinkCam[]> {
 /** opening id → its camera (or nothing). */
 export async function appDoorCameras(siteId: string, doors: AppDoor[]): Promise<Record<string, LinkCam>> {
   const cameras = await siteCameras(siteId).catch(() => [] as LinkCam[])
-  if (!cameras.length) return {}
   const byKey = new Map(cameras.map((c) => [c.key, c]))
   const asKey = (v: string) => (v.startsWith('een:') || v.startsWith('edge:') ? v : `een:${v}`)
   const out: Record<string, LinkCam> = {}
+  const decided = new Set<string>()
+  // 0. Staff's choice for the app (Who can open what → Camera in app) always wins.
+  for (const d of doors) {
+    if (!d.app_camera) continue
+    decided.add(d.door_id)
+    if (d.app_camera === 'none') continue
+    const k = asKey(d.app_camera)
+    out[d.door_id] = byKey.get(k) ?? { key: k, id: k.replace(/^(een|edge):/, ''), name: 'Camera', provider: k.startsWith('edge:') ? 'edge' : 'een' }
+  }
   // 1. Cameras ticked on the opening itself.
   for (const d of doors) {
+    if (decided.has(d.door_id)) continue
     const k = d.camera_ids.map(asKey).find((x) => byKey.has(x))
     if (k) out[d.door_id] = byKey.get(k)!
   }
   // 2. Portal matching by Brivo door (Gate Watch, name) — keyed by the opening's Brivo door.
-  const rest = doors.filter((d) => !out[d.door_id] && d.brivo_door_id)
+  const rest = doors.filter((d) => !out[d.door_id] && !decided.has(d.door_id) && d.brivo_door_id)
   if (rest.length) {
     const links = await doorCameraLinks(siteId, rest.map((d) => ({ id: d.brivo_door_id!, name: d.door_name })), cameras).catch(() => ({} as Awaited<ReturnType<typeof doorCameraLinks>>))
     for (const d of rest) { const l = links[d.brivo_door_id!]; if (l) out[d.door_id] = l.camera }
