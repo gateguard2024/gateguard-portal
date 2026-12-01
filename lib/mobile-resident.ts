@@ -92,3 +92,36 @@ export async function logOpen(entry: {
   const { error } = await db().from('resident_door_opens').insert(entry)
   if (error) console.error('[mobile] could not log door open', error.message)
 }
+
+export interface AppDoor {
+  /** Opening id (site_openings) — what the app shows and sends back to open. */
+  door_id: string
+  door_name: string
+  kind: string
+  /** The Brivo door this opening fires (first one linked). null = nothing the app can open yet. */
+  brivo_door_id: string | null
+  camera_ids: string[]
+  guest_entrance: boolean
+  sort_order: number
+}
+
+/**
+ * Openings residents may see and open at a site (site_openings + migration 245 switches).
+ * Secure default: none until staff switch them on in Systems → Setup → Openings.
+ */
+export async function appDoors(siteId: string): Promise<AppDoor[]> {
+  const { data, error } = await db().from('site_openings')
+    .select('id, name, kind, brivo_door_ids, camera_ids, guest_entrance, sort')
+    .eq('site_id', siteId).eq('active', true).eq('in_resident_app', true)
+    .order('sort')
+  if (error) { console.error('[mobile] app openings', siteId, error.message); return [] }
+  return (data ?? []).map((o) => ({
+    door_id: String(o.id),
+    door_name: String(o.name ?? 'Door'),
+    kind: String(o.kind ?? 'door'),
+    brivo_door_id: Array.isArray(o.brivo_door_ids) && o.brivo_door_ids.length ? String(o.brivo_door_ids[0]) : null,
+    camera_ids: Array.isArray(o.camera_ids) ? o.camera_ids.map(String) : [],
+    guest_entrance: o.guest_entrance === true,
+    sort_order: Number(o.sort ?? 0),
+  }))
+}

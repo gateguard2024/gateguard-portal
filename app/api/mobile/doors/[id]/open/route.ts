@@ -1,12 +1,13 @@
 /**
- * POST /api/mobile/doors/[id]/open   body: { site_id }
+ * POST /api/mobile/doors/[id]/open   body: { site_id }     ([id] = the Opening id)
  * Resident app "Open" button. Re-checks everything on every tap: signed in, active access
- * row for that site, not suspended in Brivo, door belongs to that site. Then Brivo /activate.
+ * row for that site, the Opening switched "In resident app" at that site (migration 245),
+ * not suspended in Brivo, its Brivo door still exists. Then Brivo /activate.
  * Every attempt is written to resident_door_opens.
  */
 import { NextRequest, NextResponse } from 'next/server'
 import { unlockBrivoDoor } from '@/lib/brivo'
-import { brivoStatus, getAccessRows, getMobileCaller, logOpen, siteDoors } from '@/lib/mobile-resident'
+import { appDoors, brivoStatus, getAccessRows, getMobileCaller, logOpen, siteDoors } from '@/lib/mobile-resident'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -26,9 +27,20 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     return NextResponse.json({ error: 'Your access is not active. Please contact the leasing office.' }, { status: 403 })
   }
 
+  // Only doors the property switched on for the app — never the office or staff-only doors.
+  const allowed = (await appDoors(siteId)).find(a => String(a.door_id) === String(doorId))
+  if (!allowed) {
+    await logOpen({ site_id: siteId, access_id: row.id, clerk_user_id: caller.userId, door_id: doorId, result: 'denied', detail: 'door not enabled for the app' })
+    return NextResponse.json({ error: 'That door isn’t available in the app.' }, { status: 403 })
+  }
+  const brivoDoorId = allowed.brivo_door_id
+  if (!brivoDoorId) {
+    return NextResponse.json({ error: 'This door can’t be opened from the app yet.' }, { status: 501 })
+  }
+
   try {
     const { brivo, doors } = await siteDoors(siteId)
-    const door = doors.find(d => d.id === doorId)
+    const door = doors.find(d => String(d.id) === brivoDoorId)
     if (!door) {
       await logOpen({ site_id: siteId, access_id: row.id, clerk_user_id: caller.userId, door_id: doorId, result: 'denied', detail: 'door not at this site' })
       return NextResponse.json({ error: 'That door is not part of your property.' }, { status: 403 })
@@ -38,9 +50,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       return NextResponse.json({ error: 'Your access is paused. Please contact the leasing office.' }, { status: 403 })
     }
 
-    await unlockBrivoDoor(brivo.token, brivo.apiKey, doorId)
-    await logOpen({ site_id: siteId, access_id: row.id, clerk_user_id: caller.userId, door_id: doorId, door_name: door.name, result: 'opened' })
-    return NextResponse.json({ ok: true, door: door.name })
+    await unlockBrivoDoor(brivo.token, brivo.apiKey, brivoDoorId)
+    await logOpen({ site_id: siteId, access_id: row.id, clerk_user_id: caller.userId, door_id: brivoDoorId, door_name: allowed.door_name, result: 'opened' })
+    return NextResponse.json({ ok: true, door: allowed.door_name })
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     console.error('[mobile/open]', siteId, doorId, msg)

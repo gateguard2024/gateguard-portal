@@ -38,7 +38,10 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       db().from('site_assets').select('id, product_name, product_category, location_note, status, opening_id').eq('site_id', params.id).neq('status', 'removed').order('product_category'),
     ])
     if (assets.error) return NextResponse.json({ error: assets.error.message }, { status: 500 })
-    return NextResponse.json({ openings, assets: assets.data ?? [], suggestions, can_setup: a.setup, needs_migration: false })
+    // Resident app switches (migration 245). Read separately so openings keep working before 245 runs.
+    const flags = await db().from('site_openings').select('id, in_resident_app, guest_entrance').eq('site_id', params.id)
+    const app_flags = flags.error ? null : Object.fromEntries((flags.data ?? []).map((f) => [f.id, { in_resident_app: f.in_resident_app === true, guest_entrance: f.guest_entrance === true }]))
+    return NextResponse.json({ openings, assets: assets.data ?? [], suggestions, can_setup: a.setup, needs_migration: false, app_flags })
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : 'Failed' }, { status: 500 })
   }
@@ -51,6 +54,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
  *  update   { opening_id, name?, kind?, *_ids?, asset_ids?, notes? }   (asset_ids replaces the device list)
  *  remove   { opening_id }   — jobs point at it → hidden (history kept); none → deleted
  *  reorder  { ids: string[] }
+ *  resident_app { opening_id, in_resident_app?, guest_entrance? }   — GateGuard Access switches (migration 245)
  */
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const a = await access(req, params.id)
@@ -76,7 +80,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   }
 
   const openingId = String(body.opening_id ?? '')
-  if (body.action === 'update' || body.action === 'remove') {
+  if (body.action === 'update' || body.action === 'remove' || body.action === 'resident_app') {
     const { data: cur, error } = await db().from('site_openings').select('id').eq('id', openingId).eq('site_id', params.id).maybeSingle()
     if (error) return NextResponse.json({ error: /site_openings/.test(error.message) ? NEEDS_233 : error.message }, { status: 500 })
     if (!cur) return NextResponse.json({ error: 'Opening not found.' }, { status: 404 })
@@ -99,6 +103,15 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
         if (e2) return NextResponse.json({ error: e2.message }, { status: 500 })
       }
     }
+    return NextResponse.json({ ok: true })
+  }
+
+  if (body.action === 'resident_app') {
+    const upd: Record<string, unknown> = { updated_at: new Date().toISOString() }
+    if (typeof body.in_resident_app === 'boolean') upd.in_resident_app = body.in_resident_app
+    if (typeof body.guest_entrance === 'boolean') upd.guest_entrance = body.guest_entrance
+    const { error } = await db().from('site_openings').update(upd).eq('id', openingId).eq('site_id', params.id)
+    if (error) return NextResponse.json({ error: /in_resident_app|guest_entrance/.test(error.message) ? 'Resident app switches need migration 245.' : error.message }, { status: 500 })
     return NextResponse.json({ ok: true })
   }
 

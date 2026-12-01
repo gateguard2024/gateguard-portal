@@ -4,6 +4,7 @@
  * Each opening groups its devices (asset list), Brivo door, cameras, Shelly
  * relays and Gate Watch. Jobs pick an opening at Finish job, so return trips
  * are counted per opening. Suggestions come from what the property already has.
+ * "In app" / "Guest entrance" = what residents see in GateGuard Access (migration 245).
  * Rules + API: lib/openings.ts, /api/sites/[id]/openings.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
@@ -19,7 +20,7 @@ const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
 
 export function OpeningsCard({ ctx, doors, cams, relays }: { ctx: SiteCtx; doors: Any[] | null; cams: Any[] | null; relays: Any[] | null }) {
   const { siteId, notify } = ctx
-  const [data, setData] = useState<{ openings: Opening[]; assets: Asset[]; suggestions: Suggestion[]; can_setup: boolean; needs_migration: boolean } | null>(null)
+  const [data, setData] = useState<{ openings: Opening[]; assets: Asset[]; suggestions: Suggestion[]; can_setup: boolean; needs_migration: boolean; app_flags?: Record<string, { in_resident_app: boolean; guest_entrance: boolean }> | null } | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [gates, setGates] = useState<{ id: string; label: string }[]>([])
   const [pick, setPick] = useState<Set<string>>(new Set())
@@ -60,6 +61,16 @@ export function OpeningsCard({ ctx, doors, cams, relays }: { ctx: SiteCtx; doors
     if (!r.ok) { notify(r.data.error ?? 'Couldn’t save.', false); return }
     notify(`${edit.name} saved.`); setEdit(null); void load()
   }
+  async function setApp(o: Opening, patch: { in_resident_app?: boolean; guest_entrance?: boolean }) {
+    setBusy(true)
+    const r = await send(`/api/sites/${siteId}/openings`, 'POST', { action: 'resident_app', opening_id: o.id, ...patch })
+    setBusy(false)
+    if (!r.ok) { notify(r.data.error ?? 'Couldn’t save.', false); return }
+    notify(patch.in_resident_app === true ? `${o.name} now shows in the resident app.`
+      : patch.in_resident_app === false ? `${o.name} hidden from the resident app.`
+      : patch.guest_entrance ? `${o.name} is a guest entrance (shown first, with its camera).` : `${o.name} is no longer a guest entrance.`)
+    void load()
+  }
   async function remove(o: Opening) {
     if (!window.confirm(`Remove “${o.name}”? Its devices stay on the property; past jobs keep their history.`)) return
     setBusy(true)
@@ -69,7 +80,7 @@ export function OpeningsCard({ ctx, doors, cams, relays }: { ctx: SiteCtx; doors
     setEdit(null); void load()
   }
 
-  const sub = 'Each gate, door or entrance, with its devices, cameras and controls. Techs pick one when they finish a job, so repeat visits show up on the right gate.'
+  const sub = 'Each gate, door or entrance, with its devices, cameras and controls. Techs pick one when they finish a job, so repeat visits show up on the right gate. “In app” = residents see and open it in GateGuard Access (off until switched on).'
   if (err) return <Card title="Openings" sub={sub}><Note tone="red">{err}</Note></Card>
   if (!data) return <Card title="Openings" sub={sub}><div className="sy-empty">Loading…</div></Card>
   if (data.needs_migration) return <Card title="Openings" sub={sub}><Note tone="orange">Openings need migration 233.</Note></Card>
@@ -107,6 +118,24 @@ export function OpeningsCard({ ctx, doors, cams, relays }: { ctx: SiteCtx; doors
               <div style={{ fontSize: 14, fontWeight: 600 }}>{o.name} <span style={{ fontWeight: 400, color: MUTED, fontSize: 12.5 }}>· {kindLabel(o.kind)}</span></div>
               <div style={{ fontSize: 12.5, color: MUTED }}>{summary(o)}</div>
             </div>
+            {can_setup && data.app_flags && (() => {
+              const f = data.app_flags[o.id] ?? { in_resident_app: false, guest_entrance: false }
+              const canOpen = o.brivo_door_ids.length > 0
+              return (
+                <>
+                  <button type="button" className="sy-b line sm" disabled={busy || (!canOpen && !f.in_resident_app)} aria-pressed={f.in_resident_app}
+                    title={canOpen ? 'Residents see and can open this in GateGuard Access' : 'Link a Brivo door first'}
+                    onClick={() => void setApp(o, { in_resident_app: !f.in_resident_app })}
+                    style={f.in_resident_app ? { color: '#1E8E3E', borderColor: '#1E8E3E' } : undefined}>{f.in_resident_app ? '✓ In app' : 'In app'}</button>
+                  {f.in_resident_app && (
+                    <button type="button" className="sy-b line sm" disabled={busy} aria-pressed={f.guest_entrance}
+                      title="Guest entrance: shown first in the app, with its camera"
+                      onClick={() => void setApp(o, { guest_entrance: !f.guest_entrance })}
+                      style={f.guest_entrance ? { color: '#1665D8', borderColor: '#1665D8' } : undefined}>{f.guest_entrance ? '✓ Guest entrance' : 'Guest entrance'}</button>
+                  )}
+                </>
+              )
+            })()}
             {can_setup && <button type="button" className="sy-b line sm" onClick={() => setEdit({ ...o, asset_ids: devicesOf(o.id).map((a) => a.id) })}>Edit</button>}
           </div>
         ))}
