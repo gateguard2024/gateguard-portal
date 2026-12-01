@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { verifyPortal } from '@/lib/portal-auth'
 import { getPortalManager } from '@/lib/portal-manager'
+import { usesGateGuardPasses } from '@/lib/passes'
 import { getSiteBrivoToken, listBrivoUsersEx, listBrivoGroups, listBrivoSiteGroupIds, createBrivoUser, issueBrivoMobilePass, assignBrivoFob, assignBrivoPin } from '@/lib/brivo'
 
 export const dynamic = 'force-dynamic'
@@ -51,7 +52,7 @@ export async function GET(req: NextRequest, { params }: { params: { slug: string
         for (const u of users) { const t = latest.get(`${u.firstName} ${u.lastName}`.trim().toLowerCase()); if (t) lastUsed[u.id] = t }
       }
     }
-    return NextResponse.json({ users, groups_pending: groupsPending, last_used: lastUsed, history_days: historyDays, ...(groups ? { groups } : {}) })
+    return NextResponse.json({ users, groups_pending: groupsPending, last_used: lastUsed, history_days: historyDays, gg: await usesGateGuardPasses(siteId).catch(() => false), ...(groups ? { groups } : {}) })
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : 'Could not load users', users: [] }, { status: 502 })
   }
@@ -92,7 +93,8 @@ export async function POST(req: NextRequest, { params }: { params: { slug: strin
     // Optional credentials issued on creation. Each is best-effort + reported so
     // the UI can show which succeeded (a fob failing shouldn't undo the user).
     const credentials: Record<string, string> = {}
-    if (body.mobilePass) {
+    // Properties on GateGuard Access never get Brivo Mobile Passes (decided 2026-12-01).
+    if (body.mobilePass && !(await usesGateGuardPasses(siteId).catch(() => false))) {
       try { await issueBrivoMobilePass(token, apiKey, created.id, email); credentials.mobile_pass = 'issued' }
       catch (e) { credentials.mobile_pass = `failed: ${e instanceof Error ? e.message : 'error'}` }
     }

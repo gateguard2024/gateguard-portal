@@ -234,4 +234,4 @@ export function ClipSheet({ siteId, clip, onClose }: { siteId: string; clip: { c
 }
 
 // Shared context passed to every tab.
-export type SiteCtx = { siteId: string; isCorporate: boolean; notify: Notify; openSetup: () => void }
+export type SiteCtx = { siteId: string; isCorporate: boolean; notify: Notify; openSetup: () => void; /** API prefix: Nexus '/api/sites/<id>' (default) or the property portal '/api/portal/<slug>'. */ apiBase?: string }

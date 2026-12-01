@@ -40,6 +40,7 @@ function parseCsv(text: string): Record<string, string>[] {
 
 export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
   const { siteId, notify } = ctx
+  const api = ctx.apiBase ?? `/api/sites/${siteId}`
   const [data, setData] = useState<{ people: Any[]; counts: Any; last_sync: string | null } | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [filter, setFilter] = useState<'all' | 'resident' | 'staff' | 'vendor' | 'attention'>('all')
@@ -52,15 +53,15 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
   const [showLog, setShowLog] = useState(false)
 
   const loadInv = useCallback(async () => {
-    const r = await getJson(`/api/sites/${siteId}/people?view=invites`)
+    const r = await getJson(`${api}/people?view=invites`)
     if (r.ok) setInv(r.data as { settings: Any; log: Any[] })
-  }, [siteId])
+  }, [api])
   useEffect(() => { void loadInv() }, [loadInv])
 
   async function saveSettings(patch: Any) {
     if (patch.mode === 'auto' && !window.confirm('Automatic: people who first show up AFTER now (from a Brivo sync or CSV) get an invite email automatically. Nobody already on the list is emailed. Turn on?')) return
     setBusy(true)
-    const r = await send(`/api/sites/${siteId}/people`, 'POST', { action: 'settings', ...patch })
+    const r = await send(`${api}/people`, 'POST', { action: 'settings', ...patch })
     setBusy(false)
     if (!r.ok) { notify(r.data.error ?? 'Couldn’t save.', false); return }
     notify('Invite setting saved. Nobody was emailed.')
@@ -68,7 +69,7 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
   }
   async function askPreview(ids?: string[], resend = false) {
     setBusy(true)
-    const r = await send(`/api/sites/${siteId}/people`, 'POST', { action: 'invite_preview', ids, resend })
+    const r = await send(`${api}/people`, 'POST', { action: 'invite_preview', ids, resend })
     setBusy(false)
     if (!r.ok) { notify(r.data.error ?? 'Couldn’t check.', false); return }
     setPreview({ ...r.data, ids, resend })
@@ -76,7 +77,7 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
   async function confirmSend() {
     if (!preview) return
     setBusy(true)
-    const r = await send(`/api/sites/${siteId}/people`, 'POST', { action: 'invite', ids: preview.ids, resend: preview.resend, confirm: preview.count })
+    const r = await send(`${api}/people`, 'POST', { action: 'invite', ids: preview.ids, resend: preview.resend, confirm: preview.count })
     setBusy(false)
     const d = r.data as Any
     if (!r.ok) { notify(d.error ?? 'Send failed.', false); return }
@@ -87,7 +88,7 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
   async function setAccess(p: Any, on: boolean) {
     if (!on && !window.confirm(`Remove ${p.first_name}’s access now? Their app key stops right away, and their guest passes and invites are cancelled.`)) return
     setBusy(true)
-    const r = await send(`/api/sites/${siteId}/people`, 'POST', { action: on ? 'restore_access' : 'remove_access', ids: [p.id] })
+    const r = await send(`${api}/people`, 'POST', { action: on ? 'restore_access' : 'remove_access', ids: [p.id] })
     setBusy(false)
     const d = r.data as Any
     if (!r.ok) { notify(d.error ?? 'Couldn’t change access.', false); return }
@@ -98,7 +99,7 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
   async function rowAction(action: 'text' | 'cancel' | 'do_not_invite', p: Any) {
     if (action === 'text' && !window.confirm(`Text ${p.first_name} their setup link at ${p.phone}?`)) return
     setBusy(true)
-    const r = await send(`/api/sites/${siteId}/people`, 'POST', action === 'text' ? { action, id: p.id } : { action, ids: [p.id], value: !p.do_not_invite })
+    const r = await send(`${api}/people`, 'POST', action === 'text' ? { action, id: p.id } : { action, ids: [p.id], value: !p.do_not_invite })
     setBusy(false)
     if (!r.ok) { notify(r.data.error ?? 'Couldn’t do that.', false); return }
     notify(action === 'text' ? `Texted ${p.first_name}.` : action === 'cancel' ? `Cancelled ${p.first_name}’s invite — the link no longer works.` : p.do_not_invite ? `${p.first_name} can be invited again.` : `${p.first_name} won’t be invited.`)
@@ -108,15 +109,15 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
   const load = useCallback(async () => {
     const p = new URLSearchParams()
     if (filter === 'attention') p.set('attention', '1'); else if (filter !== 'all') p.set('type', filter)
-    const r = await getJson(`/api/sites/${siteId}/people?${p}`)
+    const r = await getJson(`${api}/people?${p}`)
     if (!r.ok) { setErr(r.data.error ?? 'Couldn’t load people.'); return }
     setErr(null); setData(r.data as typeof data & object)
-  }, [siteId, filter])
+  }, [api, filter])
   useEffect(() => { void load() }, [load])
 
   async function sync() {
     setBusy(true)
-    const r = await send(`/api/sites/${siteId}/people`, 'POST', { action: 'sync' })
+    const r = await send(`${api}/people`, 'POST', { action: 'sync' })
     setBusy(false)
     const d = r.data as Any
     if (!r.ok) { notify(d.error ?? 'Sync failed.', false); return }
@@ -128,7 +129,7 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
     if (!rows.length) { notify('That file has no rows.', false); return }
     if (!window.confirm(`Import ${rows.length} people from ${file.name}? Nobody will be emailed.`)) return
     setBusy(true)
-    const r = await send(`/api/sites/${siteId}/people`, 'POST', { action: 'import', people: rows })
+    const r = await send(`${api}/people`, 'POST', { action: 'import', people: rows })
     setBusy(false)
     const d = r.data as Any
     notify(r.ok ? `Imported: ${d.added} added, ${d.updated} updated${d.skipped ? `, ${d.skipped} skipped (no name)` : ''}. Nobody was emailed.` : (d.error ?? 'Import failed.'), r.ok)

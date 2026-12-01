@@ -16,6 +16,7 @@ const when = (s: string, e: string) => `${new Date(s).toLocaleDateString('en-US'
 
 export function PassesCard({ ctx }: { ctx: SiteCtx }) {
   const { siteId, notify } = ctx
+  const api = ctx.apiBase ?? `/api/sites/${siteId}`
   const [data, setData] = useState<Any | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -24,15 +25,15 @@ export function PassesCard({ ctx }: { ctx: SiteCtx }) {
   const [filter, setFilter] = useState<'active' | 'all'>('active')
 
   const load = useCallback(async () => {
-    const r = await getJson(`/api/sites/${siteId}/passes`)
+    const r = await getJson(`${api}/passes`)
     if (!r.ok) { setErr(r.data.error ?? 'Couldn’t load passes.'); return }
     setErr(null); setData(r.data)
-  }, [siteId])
+  }, [api])
   useEffect(() => { void load() }, [load])
 
   async function post(body: Any, ok: string) {
     setBusy(true)
-    const r = await send(`/api/sites/${siteId}/passes`, 'POST', body)
+    const r = await send(`${api}/passes`, 'POST', body)
     setBusy(false)
     if (!r.ok) { notify(r.data.error ?? 'Couldn’t save.', false); return false }
     notify(ok); void load(); return true

@@ -13,6 +13,7 @@
  * Only people in this property's Brivo groups can be read or changed.
  * Every change is logged to site_events with the manager's name.
  */
+import { usesGateGuardPasses } from '@/lib/passes'
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { verifyPortal } from '@/lib/portal-auth'
@@ -88,6 +89,7 @@ export async function POST(req: NextRequest, { params }: { params: { slug: strin
         break
       }
       case 'mobile_pass':
+        if (await usesGateGuardPasses(siteId).catch(() => false)) return bad('This property uses the GateGuard Access app — invite them from the GateGuard Access tab instead of a Brivo pass.')
         await issueBrivoMobilePass(token, apiKey, params.id, b.email ? String(b.email) : null)
         summary = 'Mobile pass sent'
         break

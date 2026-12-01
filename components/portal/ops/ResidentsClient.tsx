@@ -11,6 +11,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { OpsShell, useOpsManager, C } from '@/components/portal/ops/OpsShell'
 import { OK_CSS, Sheet, Dot, DOT, useToast, call, when, type Any } from '@/components/portal/ops/opsKit'
+import { CSS as NEXUS_CSS } from '@/components/nexus/systems/shared'
+import { SitePeopleCard } from '@/components/nexus/systems/SitePeopleCard'
+import { PassesCard } from '@/components/nexus/systems/PassesCard'
 
 type Person = { id: string; firstName: string; lastName: string; email: string | null; phone: string | null; unitNumber: string | null; active: boolean; groupIds: string[]; groupNames: string[] }
 type Group = { id: string; name: string }
@@ -30,6 +33,9 @@ function Inner({ slug }: { slug: string }) {
   const [lastUsed, setLastUsed] = useState<Record<string, string> | null>(null)
   const [historyDays, setHistoryDays] = useState(0)
   const [moveOut, setMoveOut] = useState(false)
+  // GateGuard Access properties: app people, invites and passes first (same tools as Nexus); Brivo = fobs & PINs.
+  const [gg, setGg] = useState(false)
+  const [tab, setTab] = useState<'app' | 'brivo'>('app')
 
   // Groups fill in over a few loads the first time (each group's members are a Brivo
   // call, saved once found) — reload quietly until they're all in.
@@ -38,6 +44,7 @@ function Inner({ slug }: { slug: string }) {
   const load = useCallback(async () => {
     const r = await call(`/api/portal/${slug}/users?groups=1`)
     setGroupsPending(Number(r.data.groups_pending) || 0)
+    setGg(r.data.gg === true)
     setPeople(Array.isArray(r.data.users) ? r.data.users : [])
     setGroups(Array.isArray(r.data.groups) ? r.data.groups : [])
     setLastUsed(r.data.last_used && typeof r.data.last_used === 'object' ? r.data.last_used : null)
@@ -67,9 +74,39 @@ function Inner({ slug }: { slug: string }) {
   const active = (people ?? []).filter(p => p.active !== false).length
   const units = new Set((people ?? []).map(p => p.unitNumber).filter(Boolean)).size
 
+  const tabs = gg ? (
+    <div className="ok-seg" role="group" aria-label="Residents view" style={{ marginBottom: 14 }}>
+      <button type="button" aria-pressed={tab === 'app'} onClick={() => setTab('app')}>GateGuard Access</button>
+      <button type="button" aria-pressed={tab === 'brivo'} onClick={() => setTab('brivo')}>Brivo (fobs &amp; PINs)</button>
+    </div>
+  ) : null
+
+  if (gg && tab === 'app') {
+    return (
+      <div className="ok-wrap">
+        <style dangerouslySetInnerHTML={{ __html: OK_CSS + NEXUS_CSS }} />
+        {tabs}
+        {!manager ? (
+          <div className="ok-card" style={{ padding: 20 }}>
+            <div style={{ fontWeight: 600, marginBottom: 6 }}>Sign in to manage residents</div>
+            <div style={{ color: '#6E6E73', fontSize: 14, marginBottom: 12 }}>Invites, passes and access changes are saved under your name, so they need your personal PIN.</div>
+            <button type="button" className="ok-btn pri" onClick={requireSignIn}>Sign in</button>
+          </div>
+        ) : (
+          <div className="sy-stack">
+            <SitePeopleCard ctx={{ siteId: '', isCorporate: false, notify: flash, openSetup: () => {}, apiBase: `/api/portal/${slug}` }} />
+            <PassesCard ctx={{ siteId: '', isCorporate: false, notify: flash, openSetup: () => {}, apiBase: `/api/portal/${slug}` }} />
+          </div>
+        )}
+        {toast}
+      </div>
+    )
+  }
+
   return (
     <div className="ok-wrap">
       <style dangerouslySetInnerHTML={{ __html: OK_CSS }} />
+      {tabs}
       <div className="ok-kpis">
         <div className="ok-kpi"><div className="ok-k"><Dot c={DOT.blue} />People</div><div className="ok-num">{people ? total : '—'}</div><div className="ok-s">In Brivo for this property</div></div>
         <div className="ok-kpi"><div className="ok-k"><Dot c={DOT.green} />Access on</div><div className="ok-num">{people ? active : '—'}</div><div className="ok-s">{people ? `${total - active} turned off` : ' '}</div></div>
@@ -123,15 +160,15 @@ function Inner({ slug }: { slug: string }) {
         {!manager && <div style={{ fontSize: 12.5, color: C.ink3, marginTop: 10 }}>Sign in with your personal PIN to add people or change their access.</div>}
       </div>
 
-      {open && <PersonSheet slug={slug} person={open} groups={groups} onClose={() => setOpen(null)} onChanged={load} flash={flash} />}
+      {open && <PersonSheet gg={gg} slug={slug} person={open} groups={groups} onClose={() => setOpen(null)} onChanged={load} flash={flash} />}
       {moveOut && people && <MoveOutSheet slug={slug} people={people} onClose={() => setMoveOut(false)} onDone={msg => { setMoveOut(false); flash(msg); void load() }} />}
-      {adding && <AddSheet slug={slug} groups={groups} onClose={() => setAdding(false)} onDone={() => { setAdding(false); void load() }} flash={flash} />}
+      {adding && <AddSheet gg={gg} slug={slug} groups={groups} onClose={() => setAdding(false)} onDone={() => { setAdding(false); void load() }} flash={flash} />}
       {toast}
     </div>
   )
 }
 
-function PersonSheet({ slug, person, groups, onClose, onChanged, flash }: { slug: string; person: Person; groups: Group[]; onClose: () => void; onChanged: () => void; flash: (t: string, ok?: boolean) => void }) {
+function PersonSheet({ gg, slug, person, groups, onClose, onChanged, flash }: { gg?: boolean; slug: string; person: Person; groups: Group[]; onClose: () => void; onChanged: () => void; flash: (t: string, ok?: boolean) => void }) {
   const { manager, requireSignIn } = useOpsManager()
   const [d, setD] = useState<Any | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -171,7 +208,7 @@ function PersonSheet({ slug, person, groups, onClose, onChanged, flash }: { slug
               <h3 style={{ margin: 0, fontSize: 15 }}>How they get in</h3>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 <button type="button" className="ok-btn sm" disabled={busy} onClick={() => manager ? setForm(form === 'pin' ? null : 'pin') : requireSignIn()}>+ Gate PIN</button>
-                <button type="button" className="ok-btn sm" disabled={busy || !person.email} title={person.email ? undefined : 'Needs an email in Brivo'} onClick={() => void act({ action: 'mobile_pass' })}>Send mobile pass</button>
+                {!gg && <button type="button" className="ok-btn sm" disabled={busy || !person.email} title={person.email ? undefined : 'Needs an email in Brivo'} onClick={() => void act({ action: 'mobile_pass' })}>Send mobile pass</button>}
                 <button type="button" className="ok-btn sm" disabled={busy} onClick={() => manager ? setForm(form === 'fob' ? null : 'fob') : requireSignIn()}>+ Fob</button>
               </div>
             </div>
@@ -254,9 +291,9 @@ function MoveOutSheet({ slug, people, onClose, onDone }: { slug: string; people:
   )
 }
 
-function AddSheet({ slug, groups, onClose, onDone, flash }: { slug: string; groups: Group[]; onClose: () => void; onDone: () => void; flash: (t: string, ok?: boolean) => void }) {
+function AddSheet({ gg, slug, groups, onClose, onDone, flash }: { gg?: boolean; slug: string; groups: Group[]; onClose: () => void; onDone: () => void; flash: (t: string, ok?: boolean) => void }) {
   const { requireSignIn } = useOpsManager()
-  const [f, setF] = useState({ firstName: '', lastName: '', unit: '', email: '', phone: '', groupId: groups.length === 1 ? groups[0].id : '', pin: '', mobilePass: true, fob: '' })
+  const [f, setF] = useState({ firstName: '', lastName: '', unit: '', email: '', phone: '', groupId: groups.length === 1 ? groups[0].id : '', pin: '', mobilePass: !gg, fob: '' })
   const [busy, setBusy] = useState(false)
   const set = (k: keyof typeof f, v: string | boolean) => setF(x => ({ ...x, [k]: v }))
   const pinBad = !!f.pin && !/^\d{4,8}$/.test(f.pin)
@@ -291,10 +328,12 @@ function AddSheet({ slug, groups, onClose, onDone, flash }: { slug: string; grou
         <label><span className="ok-lbl">Gate PIN (optional, 4–8 digits)</span><input className="ok-in" inputMode="numeric" autoComplete="off" value={f.pin} onChange={e => set('pin', e.target.value.replace(/\D/g, ''))} /></label>
         <label><span className="ok-lbl">Fob number (optional)</span><input className="ok-in" value={f.fob} onChange={e => set('fob', e.target.value.trim())} /></label>
       </div>
+{gg ? <div className="ok-note">To give them the GateGuard Access app, invite them from the GateGuard Access tab.</div> : (
       <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13.5 }}>
         <input type="checkbox" checked={f.mobilePass && !!f.email} disabled={!f.email} onChange={e => set('mobilePass', e.target.checked)} />
         Email them a Brivo mobile pass {f.email ? '' : '(needs an email)'}
       </label>
+      )}
       {!f.groupId && <div className="ok-note orange">Without an access group they won’t be able to open anything yet.</div>}
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
         <button type="button" className="ok-btn" onClick={onClose}>Cancel</button>
