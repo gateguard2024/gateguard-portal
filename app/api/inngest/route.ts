@@ -30,10 +30,11 @@ import { gateReset } from '@/inngest/functions/gate-reset'
 import { portalSummaries } from '@/inngest/functions/portal-summaries'
 import { portalServiceUpdates } from '@/inngest/functions/portal-service-updates'
 import { leadSequences } from '@/inngest/functions/lead-sequences'
+import { ticketReminders } from '@/inngest/functions/ticket-reminders'
 
 export const { GET, POST, PUT } = serve({
   client: inngest,
-  functions: [enrichProperty, syncMailboxes, syncCalendars, ingestManual, fleetHealth, lexiMorningBrief, eventsAutoSend, qboSync, gateWatch, lexiEveningReview, lexiExec, lexiExecBriefs, leadSequences, brivoEventsSync, gateReset, portalSummaries, portalServiceUpdates],
+  functions: [enrichProperty, syncMailboxes, syncCalendars, ingestManual, fleetHealth, lexiMorningBrief, eventsAutoSend, qboSync, gateWatch, lexiEveningReview, lexiExec, lexiExecBriefs, leadSequences, brivoEventsSync, gateReset, portalSummaries, portalServiceUpdates, ticketReminders],
 })
 
 // Steps like the Brivo event sync run up to ~50 s each.
