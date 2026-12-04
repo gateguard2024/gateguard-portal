@@ -9,6 +9,7 @@
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { type Any, BLUE, Card, DOT, Dot, GREEN, MUTED, Note, RED, Sheet, getJson, send, type SiteCtx } from './shared'
+import { GateAlertContacts, type AlertsInfo } from './GateAlertContacts'
 
 const TYPES: [string, string][] = [['swing', 'Swing gate'], ['slide', 'Slide gate'], ['barrier_arm', 'Barrier arm'], ['vertical_lift', 'Vertical lift'], ['other', 'Other']]
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
@@ -80,9 +81,10 @@ export function GateWatch({ ctx, doors }: { ctx: SiteCtx; doors: Any[] | null })
   const [presetCam, setPresetCam] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [health, setHealth] = useState(false)
+  const [alerts, setAlerts] = useState<AlertsInfo | null>(null)
   const load = useCallback(async () => {
     const r = await getJson(`/api/sites/${siteId}/gates`)
-    if (r.ok) { setGates(r.data.gates ?? []); setSummary(r.data.summary ?? null); setCanSetup(!!r.data.can_setup); setErr(null) } else { setGates([]); setErr(r.data.error || 'Gate Watch unavailable.') }
+    if (r.ok) { setGates(r.data.gates ?? []); setSummary(r.data.summary ?? null); setCanSetup(!!r.data.can_setup); setAlerts(r.data.alerts ?? null); setErr(null) } else { setGates([]); setErr(r.data.error || 'Gate Watch unavailable.') }
   }, [siteId])
   useEffect(() => { void load(); const t = setInterval(() => { if (!document.hidden) void load() }, 30_000); return () => clearInterval(t) }, [load])
 
@@ -144,15 +146,16 @@ export function GateWatch({ ctx, doors }: { ctx: SiteCtx; doors: Any[] | null })
             )
           })}
       </Card>
+      {alerts && gates != null && <div style={{ marginTop: 14 }}><GateAlertContacts siteId={siteId} gates={gates} alerts={alerts} notify={notify} onChanged={() => void load()} /></div>}
       {health && <HealthSheet siteId={siteId} onClose={() => setHealth(false)} />}
-      {edit && <GateSetup key={edit === 'new' ? `new-${presetCam ?? ''}` : edit.id} ctx={ctx} gate={edit === 'new' ? null : edit} presetCamera={edit === 'new' ? presetCam : null} others={gates ?? []} doors={doors ?? []}
+      {edit && <GateSetup key={edit === 'new' ? `new-${presetCam ?? ''}` : edit.id} ctx={ctx} alerts={alerts} gate={edit === 'new' ? null : edit} presetCamera={edit === 'new' ? presetCam : null} others={gates ?? []} doors={doors ?? []}
         onClose={() => { setEdit(null); setPresetCam(null); void load() }}
         onAddAnother={cam => { setPresetCam(cam); setEdit('new'); void load() }} />}
     </>
   )
 }
 
-function GateSetup({ ctx, gate, presetCamera, others, doors, onClose, onAddAnother }: { ctx: SiteCtx; gate: Any | null; presetCamera?: string | null; others: Any[]; doors: Any[]; onClose: () => void; onAddAnother: (cameraKey: string) => void }) {
+function GateSetup({ ctx, alerts, gate, presetCamera, others, doors, onClose, onAddAnother }: { ctx: SiteCtx; alerts: AlertsInfo | null; gate: Any | null; presetCamera?: string | null; others: Any[]; doors: Any[]; onClose: () => void; onAddAnother: (cameraKey: string) => void }) {
   const { siteId, notify } = ctx
   const [cams, setCams] = useState<Any[]>([])
   const [g, setG] = useState<Any | null>(gate)
@@ -223,7 +226,7 @@ function GateSetup({ ctx, gate, presetCamera, others, doors, onClose, onAddAnoth
     setBusy('save')
     const r = await send(`/api/sites/${siteId}/gates`, 'POST', {
       action: 'save', id: g?.id, camera_key: f.camera_key, camera_name: cam?.name ?? g?.camera_name ?? null, label: f.label, gate_type: f.gate_type, region,
-      threshold_min: f.threshold_min, brivo_door_id: f.brivo_door_id || null, notify_phones: f.phones, notify_emails: f.emails, notes: f.notes, enabled: f.enabled,
+      threshold_min: f.threshold_min, brivo_door_id: f.brivo_door_id || null, ...(alerts?.ready ? {} : { notify_phones: f.phones, notify_emails: f.emails }), notes: f.notes, enabled: f.enabled,
       hold_open_hours: f.hold ? [{ days: f.holdDays, start: f.holdStart, end: f.holdEnd }] : [],
     })
     setBusy(null)
@@ -286,10 +289,20 @@ function GateSetup({ ctx, gate, presetCamera, others, doors, onClose, onAddAnoth
         <label><span className="sy-lbl">Kind of gate</span><select className="sy-in" value={f.gate_type} onChange={e => setF({ ...f, gate_type: e.target.value })}>{TYPES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
         <label><span className="sy-lbl">Alert if open longer than (minutes)</span><input className="sy-in" type="number" min={1} max={1440} value={f.threshold_min} onChange={e => setF({ ...f, threshold_min: Number(e.target.value) || 5 })} /></label>
         <label><span className="sy-lbl">Brivo door for this gate (optional)</span><select className="sy-in" value={f.brivo_door_id} onChange={e => setF({ ...f, brivo_door_id: e.target.value })}><option value="">None</option>{doors.map(d => <option key={d.id} value={String(d.id)}>{d.name}</option>)}</select></label>
-        <label><span className="sy-lbl">Text these numbers when it’s left open</span><input className="sy-in" value={f.phones} onChange={e => setF({ ...f, phones: e.target.value })} placeholder="404-555-0100, 678-555-0199" /></label>
-        <label><span className="sy-lbl">Also email (info@gateguard.co always gets these)</span><input className="sy-in" type="text" inputMode="email" value={f.emails} onChange={e => setF({ ...f, emails: e.target.value })} placeholder="manager@property.com, owner@company.com" />
+        {alerts?.ready ? (
+          <div style={{ gridColumn: '1 / -1' }}>
+            <span className="sy-lbl">Who gets this gate’s alerts</span>
+            <div style={{ fontSize: 13, color: '#3A3A3C', background: '#F5F5F7', borderRadius: 10, padding: '8px 10px' }}>
+              {[alerts.always, ...alerts.contacts.filter(c => c.active && (c.all_gates || (g?.id && (c.gate_ids ?? []).includes(g.id)))).map(c => `${c.name || c.email || c.phone} (${[c.send_email && c.email ? 'email' : null, c.send_text && c.phone ? 'text' : null].filter(Boolean).join(' + ')})`)].join(' · ')}
+              <div style={{ fontSize: 12, color: MUTED, marginTop: 4 }}>Change this in <b>Who gets alerts</b> under the gate list{alerts.can_edit ? '' : ' (Gate Guard admins)'}.{!g?.id ? ' New gates go to everyone set to All gates.' : ''}</div>
+            </div>
+          </div>
+        ) : <>
+          <label><span className="sy-lbl">Text these numbers when it’s left open</span><input className="sy-in" value={f.phones} onChange={e => setF({ ...f, phones: e.target.value })} placeholder="404-555-0100, 678-555-0199" /></label>
+          <label><span className="sy-lbl">Also email (info@gateguard.co always gets these)</span><input className="sy-in" type="text" inputMode="email" value={f.emails} onChange={e => setF({ ...f, emails: e.target.value })} placeholder="manager@property.com, owner@company.com" />
           {g?.id && <button type="button" className="sy-b line sm" style={{ marginTop: 6 }} disabled={!!busy} onClick={async e => { e.preventDefault(); setBusy('test-alert'); const r = await send(`/api/sites/${siteId}/gates`, 'POST', { action: 'test_alert', id: g.id }); setBusy(null); notify(r.ok ? `Test email sent to ${(r.data.sent_to ?? []).join(', ')}. (Save first if you just changed the emails.)` : (r.data.error || 'The test email didn’t send.'), r.ok) }}>{busy === 'test-alert' ? 'Sending…' : 'Send test email'}</button>}
         </label>
+        </>}
       </div>
       <label><span className="sy-lbl">Anything that helps (optional)</span><input className="sy-in" value={f.notes} onChange={e => setF({ ...f, notes: e.target.value })} placeholder="e.g. Two panels, swings away from the camera; the left lane is the exit" /></label>
       <div>

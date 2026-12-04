@@ -107,7 +107,7 @@ async function textAll(phones: string[], body: string): Promise<number> {
   const SID = process.env.TWILIO_ACCOUNT_SID, TOKEN = process.env.TWILIO_AUTH_TOKEN, FROM = process.env.TWILIO_FROM_NUMBER
   if (!SID || !TOKEN || !FROM || !phones?.length) return 0
   let sent = 0
-  for (const raw of phones.slice(0, 5)) {
+  for (const raw of [...new Set(phones.map(x => String(x).replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '')))].slice(0, 25)) {
     const d = String(raw).replace(/\D/g, ''); const to = d.length === 10 ? `+1${d}` : d.length === 11 && d.startsWith('1') ? `+${d}` : null
     if (!to) continue
     try {
@@ -119,20 +119,66 @@ async function textAll(phones: string[], body: string): Promise<number> {
 }
 
 // ── Emails ───────────────────────────────────────────────────────────────────
-/** Gate Guard's inbox gets every gate alert at every property; notify_emails adds people per gate. */
+/** Gate Guard's inbox gets every gate alert at every property; Who gets alerts (gate_alert_contacts, 252) adds people. */
 export const GATE_ALWAYS_EMAIL = 'info@gateguard.co'
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string))
 async function emailAll(extra: string[] | null | undefined, subject: string, lines: string[], link: string): Promise<{ ok: boolean; to: string[]; error?: string }> {
-  const to = [...new Set([GATE_ALWAYS_EMAIL, ...(extra ?? []).map(e => String(e).trim().toLowerCase()).filter(e => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e))])].slice(0, 6)
+  const to = [...new Set([GATE_ALWAYS_EMAIL, ...(extra ?? []).map(e => String(e).trim().toLowerCase()).filter(e => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e))])].slice(0, 25)
   const html = `<div style="font-family:-apple-system,Segoe UI,Arial,sans-serif;font-size:15px;color:#1D1D1F;line-height:1.5">${lines.map(l => `<p style="margin:0 0 10px">${esc(l)}</p>`).join('')}<p style="margin:16px 0 0"><a href="${esc(link)}" style="display:inline-block;background:#0071E3;color:#fff;text-decoration:none;padding:9px 16px;border-radius:8px;font-weight:600">Open the property</a></p><p style="margin:18px 0 0;font-size:12px;color:#6E6E73">Gate Watch · Gate Guard</p></div>`
   const r = await sendEmail({ to, subject, html })
   if (!r.success) console.error('[gate-watch] email failed:', r.error)
   return { ok: r.success, to, error: r.error }
 }
 
+// ── Who gets alerts (migration 252) ──────────────────────────────────────────
+// One list per property (gate_alert_contacts): email and/or text, all gates or chosen
+// gates, and whether they also get "closed again". info@gateguard.co always gets every
+// alert (emailAll adds it). Before 252 runs, the old per-gate lists are used.
+export type AlertContact = {
+  id: string; site_id: string; name: string | null; email: string | null; phone: string | null
+  send_email: boolean; send_text: boolean; send_closed: boolean; all_gates: boolean; gate_ids: string[]; active: boolean
+  created_by?: string | null; created_at?: string; updated_at?: string
+}
+/** The property's alert list. `ok: false` = migration 252 not run yet (use the old per-gate lists). */
+export async function alertContacts(siteId: string): Promise<{ ok: boolean; rows: AlertContact[]; error?: string }> {
+  const { data, error } = await sb().from('gate_alert_contacts').select('*').eq('site_id', siteId).order('created_at')
+  if (error) return { ok: false, rows: [], error: /gate_alert_contacts|does not exist|schema cache/i.test(error.message) ? undefined : error.message }
+  return { ok: true, rows: (data ?? []) as AlertContact[] }
+}
+/** Does this person get alerts for this gate (and this kind of alert)? */
+export const contactCovers = (c: AlertContact, gateId: string, kind: 'open' | 'closed' | 'test') =>
+  c.active && (c.all_gates || (c.gate_ids ?? []).includes(gateId)) && (kind !== 'closed' || c.send_closed)
+/** Who gets this alert for this gate: emails (info@ is added when sending) + numbers to text. */
+export async function recipientsFor(g: Gate, kind: 'open' | 'closed' | 'test'): Promise<{ emails: string[]; phones: string[]; source: 'contacts' | 'gate' }> {
+  const list = await alertContacts(String(g.site_id))
+  if (list.error) console.error('[gate-watch] alert list:', list.error)
+  if (!list.ok) return { emails: (g.notify_emails as string[] | null) ?? [], phones: (g.notify_phones as string[] | null) ?? [], source: 'gate' }
+  const who = list.rows.filter(c => contactCovers(c, String(g.id), kind))
+  return {
+    emails: who.filter(c => c.send_email && c.email).map(c => String(c.email)),
+    phones: who.filter(c => c.send_text && c.phone).map(c => String(c.phone)),
+    source: 'contacts',
+  }
+}
+/** "Send test" on one person in Who gets alerts: a real email and/or text to just them. */
+export async function sendContactTest(c: AlertContact, siteName: string | null, who: string): Promise<{ email: boolean | null; text: boolean | null; error?: string }> {
+  const out: { email: boolean | null; text: boolean | null; error?: string } = { email: null, text: null }
+  const place = siteName ?? 'the property'
+  if (c.send_email && c.email) {
+    const html = `<div style="font-family:-apple-system,Segoe UI,Arial,sans-serif;font-size:15px;color:#1D1D1F;line-height:1.5"><p style="margin:0 0 10px">This is a test from Gate Watch at ${esc(place)}, sent by ${esc(who)}.</p><p style="margin:0 0 10px">When a gate here is left open past its limit, you’ll get an email like this${c.send_closed ? ', and another when it closes again' : ''}.</p><p style="margin:18px 0 0;font-size:12px;color:#6E6E73">Gate Watch · Gate Guard</p></div>`
+    const r = await sendEmail({ to: [String(c.email)], subject: `[Test] Gate Watch alerts — ${place}`, html })
+    out.email = r.success; if (!r.success) out.error = r.error
+  }
+  if (c.send_text && c.phone) {
+    out.text = (await textAll([String(c.phone)], `[Test] Gate Watch at ${place}: you'll get a text when a gate is left open${c.send_closed ? ' and when it closes again' : ''}. — Gate Guard`)) > 0
+    if (!out.text && !out.error) out.error = process.env.TWILIO_ACCOUNT_SID ? 'The text didn’t send (check the number).' : 'Texting isn’t set up (Twilio keys missing in Vercel).'
+  }
+  return out
+}
+
 /** "Send test alert" in gate setup: a real email to the same people a left-open alert goes to. Writes nothing. */
 export async function sendGateTestEmail(g: Gate, siteName: string | null, who: string) {
-  return emailAll(g.notify_emails, `[Test] Gate Watch alert — ${siteName ?? 'Property'}: ${g.label}`, [
+  return emailAll((await recipientsFor(g, 'test')).emails, `[Test] Gate Watch alert — ${siteName ?? 'Property'}: ${g.label}`, [
     `This is a test from Gate Watch, sent by ${who}.`,
     `If ${g.label} at ${siteName ?? 'the property'} is left open past its limit (${mins((g.threshold_sec ?? 300) * 1000)} min), this is who gets the alert email. A Fault and a service request are created at the same time.`,
   ], `${APP_URL()}/?tab=systems&site=${g.site_id}`)
@@ -364,8 +410,9 @@ export async function checkAndApply(g: Gate, frame: Buffer, now = new Date(), op
       patch.state = 'left_open'; patch.incident_id = incId; patch.alerted_at = now.toISOString()
       const { error: evErr } = await db.from('site_events').insert({ site_id: g.site_id, event_type: 'gate_left_open', event_source: 'gate_ai', title, description, summary: title, severity: 'critical', metadata: { gate_id: g.id, minutes: mins(openMs), incident_id: incId } })
       if (evErr) console.error('[gate-watch] site_events insert failed:', evErr.message)
-      await textAll(g.notify_phones ?? [], `🚨 ${site?.name ?? 'Property'}: ${g.label} has been open ${mins(openMs)} min. ${APP_URL()}/?tab=systems&site=${g.site_id}`)
-      await emailAll(g.notify_emails, `🚨 Gate left open — ${site?.name ?? 'Property'}: ${g.label}`, [
+      const rcpt = await recipientsFor(g, 'open')
+      await textAll(rcpt.phones, `🚨 ${site?.name ?? 'Property'}: ${g.label} has been open ${mins(openMs)} min. ${APP_URL()}/?tab=systems&site=${g.site_id}`)
+      await emailAll(rcpt.emails, `🚨 Gate left open — ${site?.name ?? 'Property'}: ${g.label}`, [
         `${g.label} at ${site?.name ?? 'the property'} has been open ${mins(openMs)} minutes (limit ${mins(limit)} min).`,
         `What Gate AI saw: ${result.reason}`,
         `A Fault was opened${openMs >= SERVICE_REQUEST_AFTER_MS ? ' and a service request was added (Operations → Requests)' : ''}. You’ll get another email when it closes.`,
@@ -404,8 +451,9 @@ export async function checkAndApply(g: Gate, frame: Buffer, now = new Date(), op
     const { error: evErr } = await db.from('site_events').insert({ site_id: g.site_id, event_type: 'gate_closed', event_source: 'gate_ai', title, description: `${g.label} closed${openMin ? ` after ${openMin} min` : ''}. Fault resolved.`, summary: title, severity: 'info', metadata: { gate_id: g.id, incident_id: g.incident_id } })
     if (evErr) console.error('[gate-watch] site_events insert failed:', evErr.message)
     const { data: site } = await db.from('sites').select('name').eq('id', g.site_id).maybeSingle()
-    await textAll(g.notify_phones ?? [], `✅ ${site?.name ?? 'Property'}: ${g.label} is closed${openMin ? ` (was open ${openMin} min)` : ''}.`)
-    await emailAll(g.notify_emails, `✅ Gate closed — ${site?.name ?? 'Property'}: ${g.label}`, [
+    const rcpt = await recipientsFor(g, 'closed')
+    await textAll(rcpt.phones, `✅ ${site?.name ?? 'Property'}: ${g.label} is closed${openMin ? ` (was open ${openMin} min)` : ''}.`)
+    await emailAll(rcpt.emails, `✅ Gate closed — ${site?.name ?? 'Property'}: ${g.label}`, [
       `${g.label} at ${site?.name ?? 'the property'} is closed${openMin ? ` (it was open ${openMin} minutes)` : ''}.`,
       'The Fault was resolved.',
     ], `${APP_URL()}/?tab=systems&site=${g.site_id}`)
@@ -422,8 +470,44 @@ export async function checkAndApply(g: Gate, frame: Buffer, now = new Date(), op
   return { result, state: patch.state ?? g.state, alerted, cleared, why }
 }
 
+// ── Booking checks (Inngest) ─────────────────────────────────────────────────
+// Inngest used to wake up EVERY minute to ask "is any gate due?" — ~86k runs a month,
+// most of them finding nothing. Now each gate books its own next check at the exact
+// time (an Inngest event with `ts`), so Inngest only runs when a gate is actually due.
+// A 30-minute safety sweep (inngest/functions/gate-watch.ts) catches any lost booking.
+// The event id (gate + time) means booking the same check twice only sends it once.
+/** Book the next check for these gates at their next_check_at. Never throws. */
+export async function bookGateChecks(ids: string[]): Promise<number> {
+  if (!ids.length) return 0
+  try {
+    const { data, error } = await sb().from('gate_watches').select('id, enabled, next_check_at').in('id', [...new Set(ids)])
+    if (error) { console.error('[gate-watch] book:', error.message); return 0 }
+    return await sendBookings((data ?? []) as { id: string; enabled: boolean; next_check_at: string | null }[])
+  } catch (e) { console.error('[gate-watch] book:', e instanceof Error ? e.message : e); return 0 }
+}
+/** Safety sweep: book every watched gate due within the next `withinMin` minutes. */
+export async function bookUpcomingGateChecks(withinMin = 35): Promise<number> {
+  try {
+    const { data, error } = await sb().from('gate_watches').select('id, enabled, next_check_at').eq('enabled', true)
+      .lte('next_check_at', new Date(Date.now() + withinMin * 60e3).toISOString())
+    if (error) { console.error('[gate-watch] book upcoming:', error.message); return 0 }
+    return await sendBookings((data ?? []) as { id: string; enabled: boolean; next_check_at: string | null }[])
+  } catch (e) { console.error('[gate-watch] book upcoming:', e instanceof Error ? e.message : e); return 0 }
+}
+async function sendBookings(rows: { id: string; enabled: boolean; next_check_at: string | null }[]) {
+  const now = Date.now()
+  const events = rows.filter(g => g.enabled && g.next_check_at).map(g => {
+    const at = Date.parse(String(g.next_check_at))
+    return { name: 'gate-watch/due', id: `gw-${g.id}-${at}`, data: { gate_id: g.id }, ...(at > now + 5000 ? { ts: at } : {}) }
+  })
+  if (!events.length) return 0
+  const { inngest } = await import('@/inngest/client')
+  await inngest.send(events)
+  return events.length
+}
+
 /** The every-minute job: claim due gates, one picture per camera, check each gate. */
-export async function runDueGates(limit = 40): Promise<{ checked: number; alerts: number; cleared: number; errors: string[] }> {
+export async function runDueGates(limit = 40): Promise<{ checked: number; alerts: number; cleared: number; errors: string[]; ids: string[] }> {
   const db = sb()
   const now = new Date()
   // Claim: push next_check_at out 3 min so an overlapping run can't double-check.
@@ -466,7 +550,7 @@ export async function runDueGates(limit = 40): Promise<{ checked: number; alerts
   // Keep the log small.
   const { error: pErr } = await db.from('gate_watch_checks').delete().lt('checked_at', new Date(now.getTime() - 14 * 864e5).toISOString())
   if (pErr) errors.push(`prune: ${pErr.message}`)
-  return { checked, alerts, cleared, errors }
+  return { checked, alerts, cleared, errors, ids: (due ?? []).map(g => g.id as string) }
 }
 
 // ── Health check (corporate) ─────────────────────────────────────────────────
@@ -522,7 +606,8 @@ export async function gateWatchHealth(siteId?: string | null) {
     if (g.last_verdict === 'error') issues.push(String(g.last_reason ?? '').startsWith('Check failed') ? `CHECK FAILING: ${g.last_reason}` : `Last picture failed: ${g.last_reason}`)
     if (String(g.last_reason ?? '').includes('⚠')) issues.push(`ALERT PROBLEM: ${String(g.last_reason).split('⚠')[1].trim()}`)
     if (g.enabled && (g.state === 'open' || g.pending_state === 'open') && g.last_checked_at && now.getTime() - Date.parse(g.last_checked_at) > 20 * 60e3) issues.push(`STUCK: it’s ${g.state === 'open' ? 'open' : 'possibly open'} but hasn’t been checked for ${ago(g.last_checked_at).replace(' ago', '')} — its checks keep failing before they save.`)
-    if (!(g.notify_phones ?? []).length) notes.push('No phone numbers to text — alerts go by email only (info@gateguard.co + any added).')
+    const rcpt = await recipientsFor(g, 'open')
+    if (!rcpt.phones.length) notes.push('No one gets a text for this gate — alerts go by email only (info@gateguard.co + anyone in Who gets alerts).')
     if (!Array.isArray(g.region) || !g.region.length) issues.push('No gate outline drawn — the AI is judging the whole picture. Draw the outline in setup.')
     const { count: refOpen } = await db.from('gate_watch_refs').select('id', { count: 'exact', head: true }).eq('gate_id', g.id).eq('state', 'open')
     const { count: refClosed } = await db.from('gate_watch_refs').select('id', { count: 'exact', head: true }).eq('gate_id', g.id).eq('state', 'closed')
@@ -550,7 +635,7 @@ export async function gateWatchHealth(siteId?: string | null) {
       gate_id: g.id, site: siteName.get(g.site_id) ?? g.site_id, gate: g.label, enabled: g.enabled,
       state: g.state, pending: g.pending_state ? `${g.pending_state} ×${g.pending_count}` : null,
       last_check: ago(g.last_checked_at), next_check: g.next_check_at, last_read: g.last_verdict ? `${g.last_verdict} ${g.last_confidence ?? ''}% (${g.last_method ?? ''})` : null, last_reason: g.last_reason,
-      threshold_min: mins((g.threshold_sec ?? 300) * 1000), emails: [GATE_ALWAYS_EMAIL, ...(g.notify_emails ?? [])], phones: (g.notify_phones ?? []).length,
+      threshold_min: mins((g.threshold_sec ?? 300) * 1000), emails: [GATE_ALWAYS_EMAIL, ...rcpt.emails], phones: rcpt.phones.length,
       ticket: ticketInfo, ok: issues.length === 0, issues, notes,
       recent: list.map(c => `${new Date(c.checked_at).toLocaleString('en-US', { timeZone: TZ, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} · ${c.verdict} ${c.confidence}% · ${c.method}${c.vehicle ? ' · vehicle' : ''} → ${c.state_after}`),
     })

@@ -28,7 +28,7 @@ import { getCurrentUser } from '@/lib/current-user'
 import { canOperate } from '@/lib/system-access'
 import { normalizeRole } from '@/lib/permissions'
 import { cropGate, signature, judgeGate } from '@/lib/gate-ai'
-import { checkAndApply, gateInfo, gateUptime, grabFrame, loadRefs, recordDowntime, sendGateTestEmail, CLOSED_SEC } from '@/lib/gate-watch'
+import { alertContacts, bookGateChecks, checkAndApply, sendContactTest, gateInfo, gateUptime, grabFrame, loadRefs, recordDowntime, sendGateTestEmail, CLOSED_SEC } from '@/lib/gate-watch'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -43,7 +43,9 @@ async function access(siteId: string) {
   const user = await getCurrentUser()
   const view = await canOperate(user, siteId, 'cameras')
   const setup = view && (user.isCorporate || normalizeRole(user.role) === 'admin')
-  return { user, view, setup }
+  // Who gets alerts: only Gate Guard admins change it (Dec 2026 decision).
+  const alertAdmin = view && user.isCorporate && normalizeRole(user.role) === 'admin'
+  return { user, view, setup, alertAdmin }
 }
 
 async function getGate(siteId: string, id: unknown) {
@@ -104,7 +106,12 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     avg_down_ms: downs.length ? Math.round(downs.reduce((a, b) => a + b, 0) / downs.length) : null,
     days: 30, uptime_error: up.error ?? null,
   }
-  return NextResponse.json({ gates: list, summary, can_setup: a.setup })
+  // Who gets alerts (migration 252) — shown to people who can set up gates; edited by Gate Guard admins.
+  const contacts = a.setup ? await alertContacts(params.id) : null
+  return NextResponse.json({
+    gates: list, summary, can_setup: a.setup,
+    alerts: contacts ? { ready: contacts.ok, error: contacts.error ?? null, always: 'info@gateguard.co', contacts: contacts.rows, can_edit: a.alertAdmin } : null,
+  })
 }
 
 /** Was this reading already marked right/wrong? (one answer per reading) */
@@ -168,25 +175,82 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       const hours = Array.isArray(b.hold_open_hours) ? (b.hold_open_hours as { days?: unknown; start?: unknown; end?: unknown }[]).slice(0, 7).map(h => ({ days: (Array.isArray(h.days) ? h.days : []).map(Number).filter(d => d >= 0 && d <= 6), start: String(h.start ?? ''), end: String(h.end ?? '') })).filter(h => h.days.length && /^\d{2}:\d{2}$/.test(h.start) && /^\d{2}:\d{2}$/.test(h.end)) : []
       const row: Record<string, unknown> = {
         site_id: siteId, camera_key: key, camera_name: String(b.camera_name ?? '').slice(0, 120) || null, label, gate_type: type, region,
-        threshold_sec: thresholdMin * 60, brivo_door_id: String(b.brivo_door_id ?? '').trim() || null, hold_open_hours: hours, notify_phones: phones,
+        threshold_sec: thresholdMin * 60, brivo_door_id: String(b.brivo_door_id ?? '').trim() || null, hold_open_hours: hours,
         notes: String(b.notes ?? '').trim().slice(0, 300) || null, enabled: b.enabled !== false, updated_at: new Date().toISOString(),
       }
       if (b.id) {
         const g = await getGate(siteId, b.id)
         if (!g) return bad('Gate not found.', 404)
-        if (emails.length || 'notify_emails' in g) row.notify_emails = emails   // column exists (migration 214) → save, incl. clearing
+        // The old per-gate lists are only sent by the form before migration 252 — don't wipe them otherwise.
+        if ('notify_phones' in b) row.notify_phones = phones
+        if ('notify_emails' in b && (emails.length || 'notify_emails' in g)) row.notify_emails = emails   // column exists (migration 214) → save, incl. clearing
         // A new camera or outline makes the old example pictures meaningless.
         const moved = g.camera_key !== key || JSON.stringify(g.region) !== JSON.stringify(region)
         if (moved) { const { error } = await sbx.from('gate_watch_refs').delete().eq('gate_id', g.id); if (error) return bad(error.message, 500) }
         const { data, error } = await sbx.from('gate_watches').update({ ...row, ...(moved ? { state: 'unknown', pending_state: null, pending_count: 0, next_check_at: new Date().toISOString() } : {}) }).eq('id', g.id).select('*').single()
         if (error) return bad(error.message, 500)
+        await bookGateChecks([g.id])   // Inngest only wakes when a gate is due — book its next look
         return NextResponse.json({ gate: data, refs_cleared: moved })
       }
       if (emails.length) row.notify_emails = emails
+      if (phones.length) row.notify_phones = phones
       const { data, error } = await sbx.from('gate_watches').insert({ ...row, created_by: a.user.name }).select('*').single()
       if (error && /notify_emails/.test(error.message)) return bad('Emails need migration 214 — run it, or remove the emails for now.', 500)
       if (error) return bad(/does not exist/i.test(error.message) ? 'Gate Watch needs migration 210.' : error.message, 500)
+      await bookGateChecks([data.id])
       return NextResponse.json({ gate: data })
+    }
+
+    // ── Who gets alerts (Gate Guard admins) ──
+    if (action === 'contact_save' || action === 'contact_delete' || action === 'contact_test') {
+      if (!a.alertAdmin) return bad('Only Gate Guard admins can change who gets alerts.', 403)
+      const cid = typeof b.contact_id === 'string' ? b.contact_id : null
+      const existing = cid ? (await sbx.from('gate_alert_contacts').select('*').eq('id', cid).eq('site_id', siteId).maybeSingle()).data : null
+      if (cid && !existing) return bad('That person isn’t on this property’s list.', 404)
+      if (action === 'contact_delete') {
+        if (!existing) return bad('That person isn’t on this property’s list.', 404)
+        const { error } = await sbx.from('gate_alert_contacts').delete().eq('id', existing.id)
+        if (error) return bad(error.message, 500)
+        return NextResponse.json({ ok: true })
+      }
+      if (action === 'contact_test') {
+        if (!existing) return bad('Save this person first.')
+        const { data: site } = await sbx.from('sites').select('name').eq('id', siteId).maybeSingle()
+        const r = await sendContactTest(existing, site?.name ?? null, a.user.name)
+        if (r.email === null && r.text === null) return bad('Turn on email or text for this person first.')
+        if (r.email === false || r.text === false) return bad(r.error ?? 'The test didn’t send.', 502)
+        return NextResponse.json({ ok: true, email: r.email, text: r.text })
+      }
+      // contact_save
+      const name = String(b.name ?? '').trim().slice(0, 80) || null
+      const email = String(b.email ?? '').trim().toLowerCase() || null
+      const phoneRaw = String(b.phone ?? '').trim()
+      const digits = phoneRaw.replace(/\D/g, '')
+      if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return bad('That email doesn’t look right.')
+      if (email === 'info@gateguard.co') return bad('info@gateguard.co already gets every alert.')
+      if (phoneRaw && !(digits.length === 10 || (digits.length === 11 && digits.startsWith('1')))) return bad('That phone number doesn’t look right (10 digits).')
+      if (!email && !phoneRaw) return bad('Add an email or a phone number.')
+      const sendEmail = b.send_email !== false && !!email
+      const sendText = b.send_text === true && !!phoneRaw
+      if (!sendEmail && !sendText) return bad(email ? 'Turn on email or text.' : 'Turn on text for that number.')
+      const allGates = b.all_gates !== false
+      const gateIds = allGates ? [] : (Array.isArray(b.gate_ids) ? b.gate_ids : []).map(String)
+      if (!allGates) {
+        if (!gateIds.length) return bad('Pick at least one gate, or All gates.')
+        const { data: own } = await sbx.from('gate_watches').select('id').eq('site_id', siteId).in('id', gateIds)
+        if ((own ?? []).length !== gateIds.length) return bad('One of those gates isn’t at this property.')
+      }
+      // Same person twice → say so instead of sending them everything twice.
+      const { data: others } = await sbx.from('gate_alert_contacts').select('id, email, phone').eq('site_id', siteId)
+      const dup = (others ?? []).find(o => o.id !== existing?.id && ((email && o.email?.toLowerCase() === email) || (digits && String(o.phone ?? '').replace(/\D/g, '').slice(-10) === digits.slice(-10))))
+      if (dup) return bad('That email or number is already on this list — edit that row instead.', 409)
+      const row = { name, email, phone: phoneRaw || null, send_email: sendEmail, send_text: sendText, send_closed: b.send_closed !== false, all_gates: allGates, gate_ids: gateIds, active: b.active !== false, updated_at: new Date().toISOString() }
+      const q = existing
+        ? sbx.from('gate_alert_contacts').update(row).eq('id', existing.id).select('*').single()
+        : sbx.from('gate_alert_contacts').insert({ ...row, site_id: siteId, created_by: a.user.name }).select('*').single()
+      const { data, error } = await q
+      if (error) return bad(/gate_alert_contacts|does not exist|schema cache/i.test(error.message) ? 'Who gets alerts needs migration 252 — run it on this database.' : error.message, 500)
+      return NextResponse.json({ contact: data })
     }
 
     if (action === 'delete') {
@@ -222,6 +286,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       if (extra?.length) { const { error: dErr } = await sbx.from('gate_watch_refs').delete().in('id', extra.map(x => x.id)); if (dErr) console.error('[gates] prune refs:', dErr.message) }
       const { error: uErr } = await sbx.from('gate_watches').update({ next_check_at: new Date().toISOString() }).eq('id', g.id)
       if (uErr) console.error('[gates] reschedule:', uErr.message)
+      else await bookGateChecks([g.id])
       return NextResponse.json({ ref: data })
     }
 
@@ -242,6 +307,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
         // Check now (e.g. after a repair) settles on one confident reading and resets the schedule.
         if (stale) return bad('Eagle Eye only gave an old stored picture, so this check was skipped. Try again in a minute.', 502)
         const r = await checkAndApply(g, frame, new Date(), { manual: true, source })
+        await bookGateChecks([g.id])
         const { crop, sig, ...rest } = r.result; void sig
         return NextResponse.json({ ...rest, state: r.state, alerted: r.alerted, cleared: r.cleared, why: r.why ?? null, image: crop.toString('base64') })
       }
@@ -306,6 +372,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       }
       const { error: uErr } = await sbx.from('gate_watches').update(patch).eq('id', g.id)
       if (uErr) return bad(uErr.message, 500)
+      await bookGateChecks([g.id])
       await recordDowntime(g, g.state, String(patch.state ?? g.state), new Date())
       return NextResponse.json({ ok: true, state: patch.state ?? g.state })
     }
