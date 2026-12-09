@@ -6,16 +6,37 @@
  * in the staff's order (↑ ↓). Camera on every door that has one, matched like the property portal
  * (lib/app-cameras.ts); the app shows them closed until tapped (Russel, 2026-12-01).
  */
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
+import { verifyToken } from '@clerk/nextjs/server'
 import { brivoStatus, db, getAccessRows, getMobileCaller, siteDoors, tagResidentIfNew, personTypeAt } from '@/lib/mobile-resident'
 import { appDoorList } from '@/lib/app-cameras'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
-export async function GET() {
+/** Why a login was refused — no secrets, just enough to fix settings (App-Reliability.md, 2026-12-08). */
+async function whyRefused(req: NextRequest) {
+  const token = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '')
+  const sk = process.env.CLERK_SECRET_KEY ?? ''
+  const server = { secret: sk.startsWith('sk_live_') ? 'live' : sk.startsWith('sk_test_') ? 'test' : 'missing', jwt_key: process.env.CLERK_JWT_KEY ? 'set' : 'not set' }
+  if (!token || token === 'null') return { reason: 'The app sent no login token.', server }
+  let issuer = '?'
+  try { issuer = String(JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).iss ?? '?') } catch { /* not a JWT */ }
+  try {
+    await verifyToken(token, { secretKey: sk || undefined, jwtKey: process.env.CLERK_JWT_KEY || undefined })
+    return { reason: 'Token is valid but the session was not accepted (middleware).', issuer, server }
+  } catch (e) {
+    return { reason: e instanceof Error ? e.message : String(e), issuer, server }
+  }
+}
+
+export async function GET(req: NextRequest) {
   const caller = await getMobileCaller()
-  if (!caller) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
+  if (!caller) {
+    const why = await whyRefused(req).catch(() => null)
+    console.error('[mobile/me] login refused', JSON.stringify(why))
+    return NextResponse.json({ error: 'Not signed in', why }, { status: 401 })
+  }
 
   try {
     const rows = await getAccessRows(caller)

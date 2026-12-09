@@ -86,7 +86,12 @@ export async function cameraFrame(siteId: string, key: string): Promise<{ frame:
   const deviceId = key.replace(/^een:/, '')
   try {
     const { token, baseHost } = await getSiteEagleEyeAccess(siteId)
-    const frame = (await eagleEyeRecentPreviewFrame(token, baseHost, deviceId, 30)) ?? (await eagleEyePreviewFrame(token, baseHost, deviceId))
+    // recordedImage returns the FIRST frame after the start time, so a wide window shows an old
+    // picture (up to 30s behind). Ask for the last 4s first; widen only if that has nothing.
+    const frame =
+      (await eagleEyeRecentPreviewFrame(token, baseHost, deviceId, 4)) ??
+      (await eagleEyeRecentPreviewFrame(token, baseHost, deviceId, 30)) ??
+      (await eagleEyePreviewFrame(token, baseHost, deviceId))
     return frame ? { frame } : { error: 'Eagle Eye didn’t send a picture for this camera.' }
   } catch (e) {
     return { error: `Eagle Eye: ${e instanceof Error ? e.message : 'unavailable'}` }
