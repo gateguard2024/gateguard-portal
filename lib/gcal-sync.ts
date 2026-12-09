@@ -405,7 +405,7 @@ export async function syncUserCalendar(userId: string): Promise<SyncResult> {
 
   // ── PUSH: my Nexus calendar events ─────────────────────────────────────────
   const { data: events, error: eErr } = await supabase.from('calendar_events').select('id, external_event_id, source, status')
-    .eq('user_id', userId).not('source', 'in', '(google,schedule)').gte('start_time', new Date(now.getTime() - 864e5).toISOString()).lte('start_time', future.toISOString())
+    .eq('user_id', userId).or('source.is.null,source.not.in.(google,schedule)').gte('start_time', new Date(now.getTime() - 864e5).toISOString()).lte('start_time', future.toISOString())
   if (eErr) errors.push(`events: ${eErr.message}`)
   for (const ev of (events ?? []) as Row[]) tally(await syncEventNow(ev.id), 'Event')
 
