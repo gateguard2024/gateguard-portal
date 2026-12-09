@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { getCurrentUser } from '@/lib/current-user'
 import { resolveOrgScope } from '@/lib/org-scope'
 import { opportunityInScope } from '@/lib/crm-scope'
+import { syncActivityNow } from '@/lib/gcal-sync'
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -116,6 +117,7 @@ export async function POST(req: NextRequest) {
         body: activityBody ?? null,
         due_at: due_at ?? null,
         opportunity_id: opportunity_id ?? null,
+        created_by: user.id,          // so a dated meeting / call lands on THEIR Google Calendar
         created_by_name: user.name,
       })
       .select()
@@ -126,6 +128,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 500 })
     }
 
+    if (data?.id && data.due_at) await syncActivityNow(data.id)
     return NextResponse.json(data, { status: 201 })
   } catch (err) {
     console.error('[/api/crm/activities POST] Unexpected error:', err)

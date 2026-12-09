@@ -5,8 +5,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { getCurrentUser } from '@/lib/current-user'
-import { pushTodoToGcal } from '@/lib/gcal-sync'
 import { loadTodoFor, logActivity, notify, taskKey } from '@/lib/todo-activity'
+import { syncTodoNow } from '@/lib/gcal-sync'
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -165,11 +165,9 @@ export async function POST(req: NextRequest) {
       await notify([data.assigned_to], caller, { type: 'task_assigned', title: `${caller.name} assigned you ${taskKey(data.task_number)} ${data.title}`.trim(), todo: data })
     }
 
-    // Push-on-create: a dated task lands on the creator's Google Calendar instantly
-    // (no-op if they haven't connected Google). Best-effort — never blocks the save.
-    if (data?.due_date) {
-      try { await pushTodoToGcal(caller.id, { id: data.id, title: data.title, due_date: data.due_date, status: data.status, priority: data.priority }) } catch { /* best-effort */ }
-    }
+    // A dated task lands on its owner's Google Calendar right away (the person it's assigned
+    // to, else the creator; no-op if they haven't connected Google). Never blocks the save.
+    if (data?.due_date) await syncTodoNow(data.id)
 
     return NextResponse.json({ ...data, key: taskKey(data.task_number), checklist_total: 0, checklist_done: 0 }, { status: 201 })
   } catch (err: unknown) {

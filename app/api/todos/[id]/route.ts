@@ -8,6 +8,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getCurrentUser } from '@/lib/current-user'
 import { supabaseAdmin as supabase, loadTodoFor, canEditTodo, canCommentTodo, logActivity, notify, taskKey, EDITABLE_FIELDS } from '@/lib/todo-activity'
+import { syncTodoNow, removeMappedNow } from '@/lib/gcal-sync'
 
 export const dynamic = 'force-dynamic'
 
@@ -199,6 +200,9 @@ export async function PATCH(
       })
     }
 
+    // New date / done / reassigned → the owner's Google Calendar (and off anyone else's).
+    await syncTodoNow(params.id)
+    if ((spawnedNext as { id?: string } | null)?.id) await syncTodoNow(String((spawnedNext as { id: string }).id))
     return NextResponse.json({ todo: { ...data, key: taskKey(data.task_number) }, spawned: spawnedNext })
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Unknown error'
@@ -240,6 +244,7 @@ export async function DELETE(
       }
     }
 
+    for (const id of ids) await removeMappedNow('todo', id)   // off Google Calendar first
     const { error } = await supabase.from('todos').delete().eq('id', params.id)
     if (error) return NextResponse.json({ error: error.message }, { status: 500 })
     return NextResponse.json({ ok: true })

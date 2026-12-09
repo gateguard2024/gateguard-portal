@@ -99,7 +99,7 @@ const createEvent = async (form: Partial<CalEvent> & { scope: 'me' | 'team' }): 
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title: form.title, start: form.start, end: form.end, all_day: form.all_day, location: form.location }),
       });
-      void fetch('/api/calendar/google/sync', { method: 'POST' }).catch(() => {});
+      // The server puts it on Google Calendar right away (no extra full sync — that could double it).
       if (res.ok) {
         const json = await res.json();
         if (json.event) return { ...(json.event as CalEvent), category: 'google' };
@@ -249,7 +249,7 @@ export default function CalendarViews({ onChange }: { onChange?: () => void } = 
       if (!res.ok) {
         setSyncMsg(data?.error || data?.message || 'Connect Google Calendar first.');
       } else {
-        setSyncMsg('Calendar synced.');
+        setSyncMsg(data?.message || 'Calendar synced.');
         // Refresh the current month after a successful sync.
         const start = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1).toISOString();
         const end = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0).toISOString();
@@ -259,7 +259,7 @@ export default function CalendarViews({ onChange }: { onChange?: () => void } = 
       setSyncMsg('Could not sync calendar.');
     } finally {
       setSyncing(false);
-      setTimeout(() => setSyncMsg(null), 4000);
+      setTimeout(() => setSyncMsg(null), 9000);
     }
   }
 

@@ -11,6 +11,7 @@ import { STAGE_LABELS, STAGE_PROB, normalizeStage } from '@/lib/pipeline'
 import { kickoffProvisioning } from '@/lib/provisioning'
 import { OPEN_STAGES, cardFor, dealCtx, loadVisibleDeal, sb, type DealCtx, type Row } from '@/lib/sales-deals'
 import { syncDealFromQuote } from '@/lib/deal-sync'
+import { syncActivityNow, removeMappedNow } from '@/lib/gcal-sync'
 
 export const dynamic = 'force-dynamic'
 type Ctx = { params: { id: string } }
@@ -44,11 +45,14 @@ async function auth(id: string) {
 }
 
 async function logActivity(user: PortalUser, deal: Row, row: Row) {
-  const { error } = await sb.from('crm_activities').insert({
+  const { data, error } = await sb.from('crm_activities').insert({
     opportunity_id: deal.id, dealer_org_id: deal.dealer_org_id ?? null, org_id: deal.dealer_org_id ?? null,
     created_by: user.id, created_by_name: user.name, ...row,
-  })
-  return error?.message ?? null
+  }).select('id').single()
+  if (error) return error.message
+  // A dated meeting / call / visit goes on the rep's Google Calendar right away.
+  if (data?.id && row.due_at && !row.completed_at) await syncActivityNow(data.id)
+  return null
 }
 
 async function repChoices(ctx: DealCtx) {
@@ -240,11 +244,13 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     if (!act || act.opportunity_id !== deal.id) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     if (body.action === 'delete_activity') {
       if (ctx.repOnly && act.created_by !== user.id) return NextResponse.json({ error: 'You can only delete steps you added.' }, { status: 403 })
+      await removeMappedNow('activity', actId)   // off Google Calendar first
       const { error } = await sb.from('crm_activities').delete().eq('id', actId)
       if (error) return NextResponse.json({ error: error.message }, { status: 500 })
     } else {
       const { error } = await sb.from('crm_activities').update({ completed_at: body.undo ? null : now, outcome: body.outcome ? String(body.outcome).slice(0, 200) : undefined }).eq('id', actId)
       if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+      await syncActivityNow(actId)   // done → off Google Calendar (undo → back on)
     }
     return NextResponse.json({ ok: true })
   }

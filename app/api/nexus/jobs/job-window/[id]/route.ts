@@ -3,6 +3,7 @@ import { checkCloseout } from '@/lib/job-closeout'
 import { createClient } from '@supabase/supabase-js'
 import { getCurrentUser, type PortalUser } from '@/lib/current-user'
 import { resolveOrgScope, applyOrgScope } from '@/lib/org-scope'
+import { syncWorkOrderNow } from '@/lib/gcal-sync'
 
 export const dynamic = 'force-dynamic'
 
@@ -270,6 +271,7 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
       .update({ assignee_id: technicianId, assigned_to: ownerProfileId, assignee_name: assigneeName, updated_at: new Date().toISOString() })
       .eq('id', job.id)
     if (assignErr) return NextResponse.json({ success: false, message: assignErr.message }, { status: 500 })
+    await syncWorkOrderNow(job.id)   // moves to the new person's Google Calendar
     return NextResponse.json({ success: true, message: assigneeName ? `Assigned to ${assigneeName}.` : 'Assignment cleared.' })
   }
 
@@ -360,6 +362,7 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
       if (noteError) return NextResponse.json({ success: false, message: noteError.message }, { status: 500 })
     }
 
+    await syncWorkOrderNow(job.id)
     return NextResponse.json({ success: true, message: 'Visit scheduled.', job: data })
   }
 
@@ -379,6 +382,7 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
       .single()
 
     if (updateError) return NextResponse.json({ success: false, message: updateError.message }, { status: 500 })
+    await syncWorkOrderNow(job.id)   // done → off the Google Calendar
 
     if (note) {
       const { error: noteError } = await supabase

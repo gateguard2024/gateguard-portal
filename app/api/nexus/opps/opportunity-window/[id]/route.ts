@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { getCurrentUser } from '@/lib/current-user'
 import { resolveOrgScope, applyOrgScope, getProfileId, applyAssignedScope, isInScope } from '@/lib/org-scope'
+import { syncActivityNow } from '@/lib/gcal-sync'
 
 export const dynamic = 'force-dynamic'
 
@@ -512,6 +513,7 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
       if (missing && (missing in row)) { delete row[missing]; continue }
       return NextResponse.json({ success: false, message: res.error.message }, { status: 500 })
     }
+    if (inserted?.id && inserted.due_at) await syncActivityNow(String(inserted.id))   // dated meeting / call → Google Calendar
     return NextResponse.json({ success: true, message: 'Activity logged.', activity: inserted })
   }
 

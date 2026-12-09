@@ -9,6 +9,7 @@ import { guardSite, guardWorkOrder } from '@/lib/ops-scope'
 import { getCurrentUser } from '@/lib/current-user'
 import { checkCloseout } from '@/lib/job-closeout'
 import { isInScope, resolveOrgScope } from '@/lib/org-scope'
+import { syncWorkOrderNow, removeMappedNow } from '@/lib/gcal-sync'
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -346,6 +347,8 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   }
 
   await Promise.allSettled(bg)
+  // Date / time / status / assignee may have changed → the assigned person's Google Calendar.
+  await syncWorkOrderNow(params.id)
   return NextResponse.json({ work_order: data })
 }
 
@@ -357,6 +360,7 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
     .update({ current_job_id: null })
     .eq('current_job_id', params.id)
 
+  await removeMappedNow('work_order', params.id)   // off anyone's Google Calendar first
   const { error } = await supabase
     .from('work_orders')
     .delete()

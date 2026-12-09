@@ -4,6 +4,7 @@ import { carryForward } from '@/lib/relationship'
 import { stopLeadRuns } from '@/lib/lead-sequences'
 import { getCurrentUser, type PortalUser } from '@/lib/current-user'
 import { resolveOrgScope, applyOrgScope, applyAssignedScope, getProfileId as resolveProfileIdFromLib } from '@/lib/org-scope'
+import { syncTodoNow } from '@/lib/gcal-sync'
 
 export const dynamic = 'force-dynamic'
 
@@ -423,6 +424,7 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
     if (todoError) {
       return NextResponse.json({ success: false, message: todoError.message }, { status: 500 })
     }
+    if (data?.id && data.due_date) await syncTodoNow(data.id)   // on the rep's Google Calendar
 
     // Best-effort activity log for the follow-up
     await supabase.from('crm_activities').insert({

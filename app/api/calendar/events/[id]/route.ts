@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { getCurrentUser } from '@/lib/current-user'
 import { resolveOrgScope, isInScope } from '@/lib/org-scope'
+import { syncEventNow, removeEventNow } from '@/lib/gcal-sync'
 
 export const dynamic = 'force-dynamic'
 
@@ -40,6 +41,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     .select('id, title, start_time, end_time, is_all_day, location')
     .single()
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  await syncEventNow(params.id)   // the change goes to Google Calendar too
   return NextResponse.json({
     event: { id: data.id, title: data.title, start: data.start_time, end: data.end_time, all_day: data.is_all_day, category: 'jobs', location: data.location },
   })
@@ -48,6 +50,8 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
 // DELETE /api/calendar/events/[id] — remove a local Nexus calendar event.
 export async function DELETE(_req: NextRequest, { params }: { params: { id: string } }) {
   if (!(await guard(params.id))) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  const { data: ev } = await supabase.from('calendar_events').select('user_id, external_event_id').eq('id', params.id).maybeSingle()
+  if (ev) await removeEventNow(ev)   // off Google Calendar first
   const { error } = await supabase.from('calendar_events').delete().eq('id', params.id)
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
   return NextResponse.json({ success: true })

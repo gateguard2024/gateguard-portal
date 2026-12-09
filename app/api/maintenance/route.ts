@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { getCurrentUser } from '@/lib/current-user'
 import { resolveOrgScope, applyOrgScope } from '@/lib/org-scope'
 import { notifyWOEvent } from '@/lib/email'
+import { syncWorkOrderNow } from '@/lib/gcal-sync'
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -99,6 +100,7 @@ export async function POST(req: NextRequest) {
     .single()
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  if (data?.id && data.scheduled_date) await syncWorkOrderNow(data.id)   // on the assigned person's Google Calendar
 
   // Fire "created" notification if site has a contact email (fire-and-forget)
   if (site_id && data) {

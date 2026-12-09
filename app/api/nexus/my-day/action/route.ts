@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { checkCloseout } from '@/lib/job-closeout'
 import { createClient } from '@supabase/supabase-js'
 import { getCurrentUser } from '@/lib/current-user'
+import { syncWorkOrderNow, syncTodoNow } from '@/lib/gcal-sync'
 
 export const dynamic = 'force-dynamic'
 
@@ -71,6 +72,7 @@ export async function POST(req: NextRequest) {
           .update({ status: 'done', updated_at: new Date().toISOString() })
           .eq('id', itemId)
         if (error) return NextResponse.json({ success: false, message: error.message }, { status: 500 })
+        await syncTodoNow(itemId)   // done → off the Google Calendar
         return NextResponse.json({ success: true, message: 'To-do marked done.' })
       }
 
@@ -101,6 +103,7 @@ export async function POST(req: NextRequest) {
           .update({ status: 'completed', completed_at: new Date().toISOString(), updated_at: new Date().toISOString() })
           .eq('id', itemId)
         if (error) return NextResponse.json({ success: false, message: error.message }, { status: 500 })
+        await syncWorkOrderNow(itemId)   // done → off the Google Calendar
         return NextResponse.json({ success: true, message: 'Job marked complete.' })
       }
 

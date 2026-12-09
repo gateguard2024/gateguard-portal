@@ -6,6 +6,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { getCurrentUser } from '@/lib/current-user'
 import { opportunityInScope, leadInScope } from '@/lib/crm-scope'
+import { syncActivityNow, removeMappedNow } from '@/lib/gcal-sync'
 
 // An activity is reachable only if its parent opportunity/lead is in the caller's
 // scope (corporate bypasses). Fails closed for orphan activities (non-corporate).
@@ -68,6 +69,7 @@ export async function PATCH(
       .single()
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+    await syncActivityNow(params.id)   // new time / done → Google Calendar
     return NextResponse.json(data)
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Unknown error'
@@ -93,6 +95,7 @@ export async function DELETE(
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
     }
 
+    await removeMappedNow('activity', params.id)   // off Google Calendar first
     const { error } = await supabase
       .from('crm_activities')
       .delete()

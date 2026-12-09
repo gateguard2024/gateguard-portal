@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { getCurrentUser } from '@/lib/current-user'
+import { syncEventNow } from '@/lib/gcal-sync'
 
 export const dynamic = 'force-dynamic'
 
@@ -78,10 +79,11 @@ export async function POST(req: NextRequest) {
     if (error) {
       return NextResponse.json({ success: false, message: error.message }, { status: 500 })
     }
+    const gsync = event?.id ? await syncEventNow(event.id) : { ok: true }   // on Google Calendar right away
 
     return NextResponse.json({
       success: true,
-      message: 'Event added to Nexus Calendar.',
+      message: gsync.ok ? 'Event added to Nexus Calendar.' : `Event added to Nexus Calendar, but Google Calendar didn’t take it: ${'error' in gsync ? gsync.error : ''}`,
       event,
     })
   } catch (error) {

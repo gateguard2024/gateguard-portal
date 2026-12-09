@@ -3,6 +3,7 @@ import { addDaysISO, etDateOf, etMidnight, etTimeOf } from '@/lib/tz'
 import { createClient } from '@supabase/supabase-js'
 import { getCurrentUser } from '@/lib/current-user'
 import { resolveOrgScope } from '@/lib/org-scope'
+import { syncEventNow } from '@/lib/gcal-sync'
 
 export const dynamic = 'force-dynamic'
 
@@ -50,7 +51,9 @@ export async function POST(req: NextRequest) {
     .select('id, title, start_time, end_time, is_all_day, location')
     .single()
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  const gsync = await syncEventNow(data.id)   // on Google Calendar right away (if connected)
   return NextResponse.json({
+    google: gsync.ok ? (gsync.action === 'added' ? 'added' : null) : { error: gsync.error ?? 'Google Calendar didn’t take it' },
     event: {
       id: data.id,
       title: data.title,
@@ -325,6 +328,7 @@ export async function GET(req: NextRequest) {
         .from('gcal_events')
         .select('gcal_event_id, title, start_time, end_time, is_all_day, status')
         .eq('user_id', user.id)
+        .is('source_type', null)   // our own tasks / jobs / steps pushed to Google already show as themselves
         .gte('start_time', rangeStart)
         .lt('start_time', rangeEnd)
         .order('start_time', { ascending: true })
