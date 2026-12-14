@@ -2,12 +2,14 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { getCurrentUser } from '@/lib/current-user'
 import { getQboAuth, qboQuery } from '@/lib/qbo'
+import { importOpenInvoices } from '@/lib/qbo-sync'
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
   process.env.SUPABASE_SERVICE_ROLE_KEY!
 )
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 type QBCustomer = { Id: string; DisplayName: string; PrimaryEmailAddr?: { Address?: string }; Active?: boolean }
 
@@ -58,7 +60,9 @@ export async function POST(req: NextRequest) {
         .eq('id', m.org_id)
       if (!error) updated++
     }
-    return NextResponse.json({ ok: true, updated })
+    // Bring in invoices already open in QuickBooks for the customers just linked.
+    const imported = await importOpenInvoices(body.mappings.map((m: { qbo_customer_id?: string | null }) => m.qbo_customer_id).filter(Boolean) as string[])
+    return NextResponse.json({ ok: true, updated, imported })
   }
 
   if (body.action === 'auto') {

@@ -9,7 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getCurrentUser } from '@/lib/current-user'
 import { getQboAuth, qboQuery } from '@/lib/qbo'
-import { ensureCustomer, ensureItemForProduct, getSettings, qdb } from '@/lib/qbo-sync'
+import { ensureCustomer, ensureItemForProduct, getSettings, importOpenInvoices, qdb } from '@/lib/qbo-sync'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -73,7 +73,9 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({} as Row))
   const kind = (body.kind === 'products' ? 'products' : 'sites') as Kind
   const db = qdb()
+  const linked: string[] = [] // QuickBooks customers just linked → bring in their open invoices
   const save = async (id: string, qboId: string | null, qboName?: string | null) => {
+    if (kind === 'sites' && qboId) linked.push(qboId)
     const { error } = kind === 'sites'
       ? await db.from('sites').update({ qbo_customer_id: qboId, qbo_customer_name: qboId ? (qboName ?? null) : null }).eq('id', id)
       : await db.from('products').update({ qbo_item_id: qboId, qbo_synced_at: qboId ? new Date().toISOString() : null }).eq('id', id)
@@ -91,7 +93,8 @@ export async function POST(req: NextRequest) {
       const e = await save(String(l.id), l.qbo_id ? String(l.qbo_id) : null, l.qbo_id ? names.get(String(l.qbo_id)) : null)
       if (e) errors.push(e.includes('products_qbo_item_uniq') ? 'That QuickBooks item is already linked to another product.' : e); else saved++
     }
-    return NextResponse.json({ saved, errors }, { status: errors.length && !saved ? 400 : 200 })
+    const imported = linked.length ? await importOpenInvoices(linked) : null
+    return NextResponse.json({ saved, errors, imported }, { status: errors.length && !saved ? 400 : 200 })
   }
 
   if (body.action === 'auto') {
@@ -104,7 +107,8 @@ export async function POST(req: NextRequest) {
       if (kind === 'products' && used.has(row.suggestion.id)) continue
       if (!(await save(row.id, row.suggestion.id, row.suggestion.name))) { saved++; used.add(row.suggestion.id) }
     }
-    return NextResponse.json({ saved })
+    const imported = linked.length ? await importOpenInvoices(linked) : null
+    return NextResponse.json({ saved, imported })
   }
 
   if (body.action === 'create' && Array.isArray(body.ids)) {

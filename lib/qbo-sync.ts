@@ -414,7 +414,7 @@ export async function applyQboInvoice(qi: Row): Promise<'updated' | 'created' | 
   const db = qdb()
   const today = todayET()
   const id = String(qi.Id)
-  const { data: existing } = await db.from('invoices').select('id, total, amount_paid, status, paid_at, source').eq('qb_invoice_id', id).maybeSingle()
+  const { data: existing } = await db.from('invoices').select('id, total, amount_paid, status, paid_at, source, site_id').eq('qb_invoice_id', id).maybeSingle()
   if (qi.status === 'Deleted') {
     if (!existing) return 'skipped'
     const { error } = await db.from('invoices').update((() => { const t = new Date().toISOString(); return { status: 'void', voided_at: t, qb_synced_at: t } })()).eq('id', existing.id)
@@ -436,6 +436,11 @@ export async function applyQboInvoice(qi: Row): Promise<'updated' | 'created' | 
     // qb_paid_amount = what QuickBooks actually has. A Nexus payment not yet sent
     // stays ahead of it, so the push step still sends it.
     const patch: Row = { amount_paid: paid, qb_paid_amount: paidInQb, qb_synced_at: new Date().toISOString() }
+    // Brought in before its property was linked → attach it to the property now.
+    if (!existing.site_id && existing.source === 'quickbooks' && qi.CustomerRef?.value) {
+      const { data: st } = await db.from('sites').select('id').eq('qbo_customer_id', String(qi.CustomerRef.value)).limit(1).maybeSingle()
+      if (st?.id) patch.site_id = st.id
+    }
     if (fully && existing.status !== 'paid') { patch.status = 'paid'; patch.paid_at = existing.paid_at ?? new Date().toISOString() }
     else if (!fully && existing.status !== 'void' && existing.status !== 'draft') patch.status = due < today ? 'overdue' : (existing.status === 'overdue' ? 'sent' : existing.status)
     const { error } = await db.from('invoices').update(patch).eq('id', existing.id)
@@ -533,6 +538,43 @@ export async function pullChanges(auth: Auth, since: Date): Promise<{ invoices: 
   return out
 }
 
+/**
+ * Bring in invoices that are ALREADY open in QuickBooks (Dec 14 2026). The regular
+ * pull only sees what CHANGED since the last run, so an invoice made before its
+ * customer was linked never came in until someone edited it in QuickBooks. Runs when
+ * a property / company is linked to a QuickBooks customer, and on "Sync now".
+ * `customerIds` = just those customers; none = every open invoice (applyQboInvoice
+ * skips customers that aren't linked). Also takes invoices paid in the last 90 days
+ * for those customers, so the portal's "paid" list isn't empty.
+ */
+export async function importOpenInvoices(customerIds?: string[]): Promise<{ checked: number; created: number; updated: number; errors: number; error?: string }> {
+  const out = { checked: 0, created: 0, updated: 0, errors: 0 }
+  const auth = await getQboAuth()
+  if (!auth.ok) return { ...out, error: auth.reason }
+  const ids = [...new Set((customerIds ?? []).filter(Boolean).map(String))].filter(i => /^\d+$/.test(i))
+  if (customerIds && !ids.length) return out
+  const since = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10)
+  const queries: string[] = ids.length
+    ? ids.slice(0, 50).flatMap(id => [
+        `select * from Invoice where CustomerRef = '${id}' and Balance > '0' maxresults 500`,
+        `select * from Invoice where CustomerRef = '${id}' and TxnDate >= '${since}' maxresults 500`,
+      ])
+    : [`select * from Invoice where Balance > '0' maxresults 1000`]
+  const seen = new Set<string>()
+  for (const q of queries) {
+    const r = await qboQuery<Row>(auth, q)
+    if (!r.ok) { out.errors++; await logSync('from_qb', 'invoice', 'error', `Couldn’t read open invoices: ${r.error}`); continue }
+    for (const qi of r.rows) {
+      if (seen.has(String(qi.Id))) continue
+      seen.add(String(qi.Id)); out.checked++
+      const res = await applyQboInvoice(qi)
+      if (res === 'created') out.created++; else if (res === 'updated') out.updated++; else if (res === 'error') out.errors++
+    }
+  }
+  if (out.created) await logSync('from_qb', 'invoice', 'ok', `Brought in ${out.created} invoice${out.created === 1 ? '' : 's'} already in QuickBooks`)
+  return out
+}
+
 // ── One full run ─────────────────────────────────────────────────────────────
 export interface SyncResult {
   ok: boolean; skipped?: string; error?: string
@@ -567,6 +609,11 @@ export async function runSync(opts: { force?: boolean; budgetMs?: number } = {})
     const runStart = new Date()
     const since = conn?.last_cdc_at ? new Date(new Date(conn.last_cdc_at).getTime() - 5 * 60000) : new Date(Date.now() - 86400000)
     const pulled = await pullChanges(auth, since)
+    // "Sync now": also bring in invoices already open in QuickBooks (not just changes).
+    if (opts.force && left() > 20000) {
+      const o = await importOpenInvoices()
+      pulled.created += o.created; pulled.invoices += o.updated; pulled.errors += o.errors
+    }
     if (conn && !pulled.errors) {
       const { error } = await db.from('qbo_connection').update({ last_cdc_at: runStart.toISOString() }).eq('id', conn.id)
       if (error) console.error('[qbo-sync] cursor save failed', error.message)
