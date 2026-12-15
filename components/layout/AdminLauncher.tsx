@@ -25,8 +25,9 @@ export function AdminLauncher() {
     meta.role === 'admin' ||
     meta.role === 'supervisor'
 
-  // Never show on external customer-facing document pages.
-  const externalPage = pathname.startsWith('/document') || pathname.startsWith('/sign')
+  // Never show on external customer-facing pages: documents, signing, and the
+  // property-manager portal (/portal/<slug> — Dec 14 2026: staff saw it there).
+  const externalPage = pathname.startsWith('/document') || pathname.startsWith('/sign') || pathname.startsWith('/portal')
   if (!isAdmin || externalPage) return null
 
   return (
