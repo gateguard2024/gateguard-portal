@@ -410,7 +410,36 @@ export async function pushVendorBill(auth: Auth, linkId: string, settings: QboSe
 
 // ── From QuickBooks ──────────────────────────────────────────────────────────
 /** Apply one QuickBooks invoice to Nexus: update a linked invoice, or bring in a new one for a linked customer. */
-export async function applyQboInvoice(qi: Row): Promise<'updated' | 'created' | 'skipped' | 'error'> {
+// QuickBooks customer id → the linked property / company: itself, or a parent up to
+// 3 levels (sub-customers / jobs). Parent lookups cached 10 min.
+const parentCache = new Map<string, { at: number; parent: string | null }>()
+async function linkedCustomer(custId: string): Promise<{ site: Row | null; org: Row | null } | null> {
+  const db = qdb()
+  let id: string | null = custId
+  for (let depth = 0; id && depth < 4; depth++) {
+    const [{ data: site }, { data: org }] = await Promise.all([
+      db.from('sites').select('id, org_id').eq('qbo_customer_id', id).limit(1).maybeSingle(),
+      db.from('organizations').select('id').eq('qbo_customer_id', id).limit(1).maybeSingle(),
+    ])
+    if (site || org) return { site: (site as Row | null) ?? null, org: (org as Row | null) ?? null }
+    const hit = parentCache.get(id)
+    let parent: string | null
+    if (hit && Date.now() - hit.at < 600_000) parent = hit.parent
+    else {
+      const auth = await getQboAuth()
+      if (!auth.ok) return null
+      const cust: { ok: true; data: Row } | { ok: false; error: string } = await qboJson<Row>(auth, `/customer/${encodeURIComponent(id)}`)
+      if (!cust.ok) return null
+      const c: Row | undefined = cust.data?.Customer
+      parent = c?.ParentRef?.value ? String(c.ParentRef.value) : null
+      parentCache.set(id, { at: Date.now(), parent })
+    }
+    id = parent
+  }
+  return null
+}
+
+export async function applyQboInvoice(qi: Row, opts: { quiet?: boolean } = {}): Promise<'updated' | 'created' | 'skipped' | 'error'> {
   const db = qdb()
   const today = todayET()
   const id = String(qi.Id)
@@ -438,8 +467,8 @@ export async function applyQboInvoice(qi: Row): Promise<'updated' | 'created' | 
     const patch: Row = { amount_paid: paid, qb_paid_amount: paidInQb, qb_synced_at: new Date().toISOString() }
     // Brought in before its property was linked → attach it to the property now.
     if (!existing.site_id && existing.source === 'quickbooks' && qi.CustomerRef?.value) {
-      const { data: st } = await db.from('sites').select('id').eq('qbo_customer_id', String(qi.CustomerRef.value)).limit(1).maybeSingle()
-      if (st?.id) patch.site_id = st.id
+      const m = await linkedCustomer(String(qi.CustomerRef.value))
+      if (m?.site?.id) patch.site_id = m.site.id
     }
     if (fully && existing.status !== 'paid') { patch.status = 'paid'; patch.paid_at = existing.paid_at ?? new Date().toISOString() }
     else if (!fully && existing.status !== 'void' && existing.status !== 'draft') patch.status = due < today ? 'overdue' : (existing.status === 'overdue' ? 'sent' : existing.status)
@@ -451,15 +480,18 @@ export async function applyQboInvoice(qi: Row): Promise<'updated' | 'created' | 
     }
     return 'updated'
   }
-  // New in QuickBooks: bring it in only for a linked customer.
+  // New in QuickBooks: bring it in only for a linked customer — or a sub-customer
+  // (job) under one: QuickBooks often bills "Property:Service" jobs, and those have
+  // their own customer id (Dec 14 2026: invoices on a job were skipped silently).
   const custId = qi.CustomerRef?.value ? String(qi.CustomerRef.value) : null
   if (!custId || total === 0) return 'skipped'
-  const [{ data: site }, { data: org }] = await Promise.all([
-    db.from('sites').select('id, org_id').eq('qbo_customer_id', custId).limit(1).maybeSingle(),
-    db.from('organizations').select('id').eq('qbo_customer_id', custId).limit(1).maybeSingle(),
-  ])
+  const match = await linkedCustomer(custId)
+  const site = match?.site ?? null, org = match?.org ?? null
   const orgId = (site as Row | null)?.org_id ?? (org as Row | null)?.id ?? null
-  if (!site && !orgId) return 'skipped'
+  if (!site && !orgId) {
+    if (!opts.quiet) await logSync('from_qb', 'invoice', 'skipped', `QuickBooks invoice ${qi.DocNumber || id} for “${qi.CustomerRef?.name ?? custId}” not brought in — that customer isn’t linked to a property or company`, null, id)
+    return 'skipped'
+  }
   // Plain insert: we already checked it isn't here, and the partial unique index on
   // qb_invoice_id (migration 174) stops a duplicate if two runs race. (An upsert
   // can't target a partial index through the API — that's why the old importer failed.)
@@ -554,12 +586,13 @@ export async function importOpenInvoices(customerIds?: string[]): Promise<{ chec
   const ids = [...new Set((customerIds ?? []).filter(Boolean).map(String))].filter(i => /^\d+$/.test(i))
   if (customerIds && !ids.length) return out
   const since = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10)
-  const queries: string[] = ids.length
-    ? ids.slice(0, 50).flatMap(id => [
-        `select * from Invoice where CustomerRef = '${id}' and Balance > '0' maxresults 500`,
-        `select * from Invoice where CustomerRef = '${id}' and TxnDate >= '${since}' maxresults 500`,
-      ])
-    : [`select * from Invoice where Balance > '0' maxresults 1000`]
+  // Read open + last-90-days invoices for the whole company (not filtered by
+  // customer: a linked customer's sub-customers / jobs have their own ids);
+  // applyQboInvoice keeps only linked ones.
+  const queries: string[] = [
+    `select * from Invoice where Balance > '0' maxresults 1000`,
+    `select * from Invoice where TxnDate >= '${since}' maxresults 1000`,
+  ]
   const seen = new Set<string>()
   for (const q of queries) {
     const r = await qboQuery<Row>(auth, q)
@@ -567,7 +600,7 @@ export async function importOpenInvoices(customerIds?: string[]): Promise<{ chec
     for (const qi of r.rows) {
       if (seen.has(String(qi.Id))) continue
       seen.add(String(qi.Id)); out.checked++
-      const res = await applyQboInvoice(qi)
+      const res = await applyQboInvoice(qi, { quiet: true })
       if (res === 'created') out.created++; else if (res === 'updated') out.updated++; else if (res === 'error') out.errors++
     }
   }
