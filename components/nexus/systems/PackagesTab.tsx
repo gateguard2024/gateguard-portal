@@ -104,8 +104,8 @@ export function PackagesTab({ ctx }: { ctx: SiteCtx }) {
             ? <select className="sy-in" style={{ width: 'auto' }} value={room.id} onChange={e => setRoomId(e.target.value)} aria-label="Package room">{(data.rooms as Any[]).map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select>
             : <strong style={{ fontSize: 16 }}>{room.name}</strong>}
           <span className="sy-pill"><Dot c={rs.dot} />{rs.label}</span>
-          {room.service_on && <span className="sy-pill" style={{ background: '#FFF4E5', color: ORANGE }}>Service until {when(room.service_until)}</span>}
-          {room.edge_device_id && <span className="sy-pill">{room.edge_device_id}</span>}
+          {room.service_on && <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, color: MUTED }}><Dot c={DOT.orange} />Service until {when(room.service_until)}</span>}
+          {room.edge_device_id && <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, color: MUTED }}><Dot c={room.box_online ? DOT.green : DOT.gray} />{room.edge_device_id} · {room.box_online ? 'online' : 'offline'}</span>}
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button type="button" className="sy-b line" onClick={() => setOpen('service')}>{room.service_on ? 'Service mode on' : 'Service mode'}</button>
@@ -163,8 +163,8 @@ export function PackagesTab({ ctx }: { ctx: SiteCtx }) {
                   <div className="t">{p.unit ? `Unit ${p.unit}` : 'No unit yet'}{p.recipient_name ? ` · ${p.recipient_name}` : ''}</div>
                   <div className="m">{[p.carrier, when(p.received_at), p.section?.name, p.size === 'oversized' ? 'oversized' : null, ...(p.flags ?? [])].filter(Boolean).join(' · ')}</div>
                 </div>
-                {p.fee_now > 0 && <span className="sy-pill" style={{ color: ORANGE }}>{money(p.fee_now)}</span>}
-                <span className="sy-pill"><Dot c={STATUS_DOT[p.status] ?? DOT.gray} />{p.status_label}{p.status !== 'picked_up' && p.days ? ` · ${p.days}d` : ''}</span>
+                {p.fee_now > 0 && <span style={{ fontSize: 13, fontWeight: 600, color: ORANGE, fontVariantNumeric: 'tabular-nums' }}>{money(p.fee_now)}</span>}
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, color: MUTED, whiteSpace: 'nowrap' }}><Dot c={STATUS_DOT[p.status] ?? DOT.gray} />{p.status_label}{p.status !== 'picked_up' && p.days ? ` · ${p.days}d` : ''}</span>
               </button>
             ))}
           </div>
@@ -192,7 +192,7 @@ export function PackagesTab({ ctx }: { ctx: SiteCtx }) {
           <Card title="Sections" sub={today ? `Drivers are filling ${today.name} today` : 'Add day sections in Room setup'}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(130px,1fr))', gap: 8 }}>
               {(data.sections as Any[]).map(s => (
-                <div key={s.id} style={{ border: `1px solid ${today?.id === s.id ? BLUE : 'rgba(0,0,0,0.08)'}`, borderRadius: 10, padding: '8px 10px', boxShadow: today?.id === s.id ? '0 0 0 2px rgba(0,113,227,.15)' : undefined }}>
+                <div key={s.id} style={{ border: `1px solid ${today?.id === s.id ? BLUE : 'rgba(0,0,0,0.08)'}`, borderRadius: 10, padding: '8px 10px' }}>
                   <Swatch c={s.color} label={s.name} />
                   <div style={{ fontSize: 12, color: MUTED, marginTop: 4 }}>{s.waiting} waiting{s.kind !== 'day' ? ` · ${KIND_LABEL[s.kind].split(' (')[0].toLowerCase()}` : ''}</div>
                 </div>
@@ -277,6 +277,42 @@ function ServiceSheet({ room, busy, onClose, onSet }: { room: Any; busy: boolean
   );
 }
 
+// Box key: the room's Jetson signs every check-in with it (/api/edge/package-room/events).
+function DeviceKey({ room, busy, act }: { room: Any; busy: boolean; act: (a: string, b?: Any, ok?: string) => Promise<Any | null> }) {
+  const [shown, setShown] = useState<Any | null>(null);
+  const [copied, setCopied] = useState(false);
+  const seen = room.last_seen_at ? new Date(room.last_seen_at) : null;
+  const make = async () => {
+    if (room.device_key_set && !window.confirm('Make a new key? The box stops checking in until it gets the new one.')) return;
+    const r = await act('device_key', {}, 'New box key made');
+    if (r?.key) { setShown(r); setCopied(false); }
+  };
+  const lines = shown ? `"nexus_url": "${window.location.origin}",\n"device_secret": "${shown.key}",` : '';
+  const copy = () => { void navigator.clipboard?.writeText(lines).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => {}); };
+  const muted = { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, color: MUTED } as const;
+  return (
+    <div style={{ display: 'grid', gap: 8, borderTop: '1px solid rgba(0,0,0,0.08)', paddingTop: 10 }}>
+      <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>Box key</span>
+        <span style={muted}><Dot c={room.device_key_set ? DOT.green : DOT.gray} />{room.device_key_set ? 'Set' : 'Not set'}</span>
+        <span style={muted}><Dot c={room.box_online ? DOT.green : DOT.gray} />{room.box_online ? 'Box online' : seen ? `Last check-in ${seen.toLocaleString()}` : 'Box hasn’t checked in yet'}</span>
+        <span style={{ flex: 1 }} />
+        <button type="button" className="sy-b line sm" disabled={busy || !room.edge_device_id} onClick={make}>{room.device_key_set ? 'Make new key' : 'Make key'}</button>
+      </div>
+      {!room.edge_device_id && <div style={{ fontSize: 12, color: MUTED }}>Save the Jetson id first.</div>}
+      {shown && (
+        <Note>
+          <div style={{ display: 'grid', gap: 8 }}>
+            <div>Copy this now — it won’t be shown again. On the box, add these two lines to <code>/etc/gateguard/room.json</code>, then run <code>sudo systemctl restart gg-room</code>.</div>
+            <pre style={{ margin: 0, padding: '8px 10px', background: '#F5F5F7', borderRadius: 8, fontSize: 12, userSelect: 'all', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{lines}</pre>
+            <div><button type="button" className="sy-b line sm" onClick={copy}>{copied ? 'Copied' : 'Copy'}</button></div>
+          </div>
+        </Note>
+      )}
+    </div>
+  );
+}
+
 function SetupSheet({ room, data, isCorporate, busy, act, onClose }: { room: Any; data: Any; isCorporate: boolean; busy: boolean; act: (a: string, b?: Any, ok?: string) => Promise<Any | null>; onClose: () => void }) {
   const fees = data.fees as Any;
   const [f, setF] = useState<Any>({ name: room.name, edge_device_id: room.edge_device_id ?? '', controller_id: room.controller_id ?? '', door_panel_id: room.door_panel_id ?? '', free_days: fees.free_days, daily: (fees.daily_fee_cents / 100).toFixed(2), cap: (fees.fee_cap_cents / 100).toFixed(2), share: (fees.property_share_cents / 100).toFixed(2), confirmed: !!fees.confirmed });
@@ -295,6 +331,7 @@ function SetupSheet({ room, data, isCorporate, busy, act, onClose }: { room: Any
           <Field label="Room controller (ESP32)"><input className="sy-in" id="pk-s-ctl" value={f.controller_id} onChange={e => set('controller_id', e.target.value)} placeholder="ggc-00012" /></Field>
           <Field label="Door panel"><input className="sy-in" id="pk-s-panel" value={f.door_panel_id} onChange={e => set('door_panel_id', e.target.value)} placeholder="ggp-00012" /></Field>
         </div>
+        <DeviceKey room={room} busy={busy} act={act} />
       </section>
       <section style={{ display: 'grid', gap: 10 }}>
         <strong style={{ fontSize: 14 }}>Storage fees</strong>

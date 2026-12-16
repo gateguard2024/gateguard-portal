@@ -11,7 +11,7 @@
  *     create_room { name }, save_room { room_id, name, edge_device_id, controller_id, door_panel_id, fees },
  *     save_sections { room_id, sections: [{ id?, name, color, kind, sort, led_start, led_end }] },
  *     check { room_id, key, done }, go_live { room_id }, take_offline { room_id },
- *     seed_test { room_id }, clear_test { room_id }
+ *     seed_test { room_id }, clear_test { room_id }, device_key { room_id } → { key } once (migration 253)
  * Logic + rules: lib/packages.ts. Tables: migration 225.
  */
 import { NextRequest, NextResponse } from 'next/server'
@@ -104,6 +104,16 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       const { error } = await sb.from('package_rooms').update(patch).eq('id', room.id)
       if (error) return bad(error.message, 500)
       return NextResponse.json({ ok: true })
+    }
+
+    if (action === 'device_key') {
+      // New key for this room's box. Shown ONCE; stored encrypted (lib/package-edge.ts). The old key stops working.
+      if (!room.edge_device_id) return bad('Save the Jetson id (gge-xxxxx) first.')
+      const { newDeviceKey, sealKey } = await import('@/lib/package-edge')
+      const key = newDeviceKey()
+      const { error } = await sb.from('package_rooms').update({ device_key_enc: sealKey(key), device_key_set_at: now, device_key_by: actor.name, updated_at: now }).eq('id', room.id)
+      if (error) return bad(/device_key_enc/.test(error.message) ? 'Run migration 253 on this database first.' : error.message, 500)
+      return NextResponse.json({ ok: true, device_id: room.edge_device_id, key })
     }
 
     if (action === 'save_sections') {

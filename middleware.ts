@@ -106,6 +106,8 @@ function isBypassPath(pathname: string): boolean {
     /^\/pass\/[a-f0-9]{64}$/.test(pathname) ||
     /^\/api\/pass\/[a-f0-9]{64}$/.test(pathname) ||
     /^\/api\/move-in\/[a-f0-9]{48}(\/|$)/.test(pathname) ||
+    // Package room edge box check-in — HMAC with the room's device key IS the credential (lib/package-edge.ts).
+    pathname === '/api/edge/package-room/events' ||
     // Public Nexus Document Portal — external no-login document pages (slug + token credential)
     pathname.startsWith('/document/') ||
     pathname.startsWith('/api/document/') ||

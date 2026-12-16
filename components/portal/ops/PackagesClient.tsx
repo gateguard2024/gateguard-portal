@@ -143,8 +143,8 @@ function Inner({ slug }: { slug: string }) {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 15, fontWeight: 600 }}>{room.name}</span>
-          {room.status !== 'live' && <span className="pk-pill"><span className="pk-dot" style={{ background: DOT.orange }} />Being set up</span>}
-          {room.service_on && <span className="pk-pill" style={{ background: '#FFF4E5', color: C.warn }}>Service mode until {when(room.service_until)}</span>}
+          {room.status !== 'live' && <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, color: C.ink2 }}><span className="pk-dot" style={{ background: DOT.orange }} />Being set up</span>}
+          {room.service_on && <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, color: C.ink2 }}><span className="pk-dot" style={{ background: DOT.orange }} />Service mode until {when(room.service_until)}</span>}
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button type="button" className="pk-btn" onClick={() => manager ? setOpen('service') : requireSignIn()}>{room.service_on ? 'Service mode on' : 'Service mode'}</button>
@@ -184,7 +184,7 @@ function Inner({ slug }: { slug: string }) {
                     <td>{p.carrier || '—'}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>{when(p.received_at)}</td>
                     <td><Section s={p.section} /></td>
-                    <td><span className="pk-pill"><span className="pk-dot" style={{ background: STATUS_DOT[p.status] ?? DOT.gray }} />{p.status_label}{!['picked_up', 'returned'].includes(p.status) && p.days ? ` · ${p.days}d` : ''}</span></td>
+                    <td><span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: C.ink2, whiteSpace: 'nowrap' }}><span className="pk-dot" style={{ background: STATUS_DOT[p.status] ?? DOT.gray }} />{p.status_label}{!['picked_up', 'returned'].includes(p.status) && p.days ? ` · ${p.days}d` : ''}</span></td>
                     <td className="pk-hide" style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: p.fee_now ? C.warn : C.ink3 }}>{p.fee_waived ? 'Waived' : p.fee_now ? money(p.fee_now) : '—'}</td>
                   </tr>
                 ))}

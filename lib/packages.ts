@@ -168,7 +168,12 @@ export async function loadRoomView(room: Any, opts: { q?: string; filter?: strin
 
   const serviceOn = !!(room.service_until && new Date(room.service_until).getTime() > now)
   return {
-    room: { ...room, service_on: serviceOn },
+    room: (() => {
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      const { device_key_enc, ...safe } = room
+      const seen = room.last_seen_at ? new Date(room.last_seen_at).getTime() : 0
+      return { ...safe, service_on: serviceOn, device_key_set: !!device_key_enc, box_online: !!seen && now - seen < 90_000 }
+    })(),
     fees,
     sections: sections.map(s => ({ ...s, waiting: wait.filter(p => p.section_id === s.id).length })),
     today_section: todaySection(sections),
@@ -279,7 +284,11 @@ export async function runPackageAction(room: Any, action: string, body: Any, act
     const { error } = await sb.from('package_rooms').update({ service_until: until, service_by: minutes ? actor.name : null, service_note: minutes ? note : null, updated_at: now }).eq('id', room.id)
     if (error) return { ok: false, error: error.message }
     await addEvent(room.id, null, minutes ? 'service_on' : 'service_off', actor.name, { minutes, note, via: actor.via })
-    // The room's Jetson reads service_until on its next check-in (step 5) and unlocks / relocks.
+    // Tell the room's box on its next check-in (lib/package-edge.ts): it unlocks for the window / relocks.
+    if (room.edge_device_id) {
+      const { queueCommand } = await import('@/lib/package-edge')
+      await queueCommand(room.id, minutes ? 'service' : 'service_off', { minutes, by: actor.name }, actor.name, 10 * 60)
+    }
     return { ok: true, data: { service_until: until } }
   }
 
