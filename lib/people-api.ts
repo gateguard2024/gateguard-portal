@@ -19,7 +19,7 @@ import { NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase'
 import { PHOTO_BUCKET } from '@/lib/move-in'
 import { assignBrivoFob, assignBrivoPin, assignBrivoUserToGroup, createBrivoUser, getSiteBrivoToken, listBrivoGroups } from '@/lib/brivo'
-import { addSitePerson, ensurePeopleFromAppAccess, importSitePeople, syncSitePeople, type CsvPerson } from '@/lib/site-people-sync'
+import { addSitePerson, ensurePeopleFromAppAccess, importSitePeople, syncHealth, syncSitePeople, type CsvPerson } from '@/lib/site-people-sync'
 import { personRecord } from '@/lib/person-record'
 import { logAccessChange, logAccessChanges, sourceOf } from '@/lib/access-changes'
 import { MAX_PER_SEND, autoInviteNewPeople, cancelInvites, getInviteSettings, inviteLog, planInvites, saveInviteSettings, sendInvites, textInvite } from '@/lib/people-invites'
@@ -77,7 +77,7 @@ export async function peopleGET(siteId: string, sp: URLSearchParams) {
     inactive: all.length - act.length,
   }
   const last = await db.from('residents').select('last_synced_at').eq('site_id', siteId).eq('source', 'brivo').order('last_synced_at', { ascending: false }).limit(1).maybeSingle()
-  return NextResponse.json({ people, counts, last_sync: last.data?.last_synced_at ?? null })
+  return NextResponse.json({ people, counts, last_sync: last.data?.last_synced_at ?? null, health: await syncHealth(siteId).catch(() => null) })
 }
 
 export async function peoplePOST(siteId: string, body: Record<string, any>, actor: { id: string; name: string }, origin: string) {  // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -87,7 +87,11 @@ export async function peoplePOST(siteId: string, body: Record<string, any>, acto
   const ids: string[] | undefined = Array.isArray(body.ids) ? body.ids.map(String) : undefined
 
   if (body.action === 'sync') {
-    const r = await syncSitePeople(siteId)
+    // confirm: true = a person read the held changes and pressed Apply (safety brake override).
+    const r = await syncSitePeople(siteId, { confirmRemovals: body.confirm === true })
+    if (body.confirm === true && r.ok) {
+      await logAccessChange({ site_id: siteId, change: 'sync_brake_override', detail: `Applied a large Brivo change by hand: ${r.removed} removed.`, source: sourceOf(user.id), actor_id: user.id, actor_name: user.name })
+    }
     // Only does anything when the property is set to Automatic, and only for people new since then.
     const auto = r.ok ? await autoInviteNewPeople(siteId, baseUrl).catch(() => null) : null
     return NextResponse.json({ ...r, auto_invited: auto?.sent ?? 0 }, { status: r.ok ? 200 : 500 })

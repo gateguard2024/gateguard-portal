@@ -42,7 +42,7 @@ function parseCsv(text: string): Record<string, string>[] {
 export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
   const { siteId, notify } = ctx
   const api = ctx.apiBase ?? `/api/sites/${siteId}`
-  const [data, setData] = useState<{ people: Any[]; counts: Any; last_sync: string | null } | null>(null)
+  const [data, setData] = useState<{ people: Any[]; counts: Any; last_sync: string | null; health?: Any | null } | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [filter, setFilter] = useState<'all' | 'resident' | 'staff' | 'vendor' | 'attention'>('all')
   const [q, setQ] = useState('')
@@ -167,13 +167,15 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
   }, [api, filter])
   useEffect(() => { void load() }, [load])
 
-  async function sync() {
+  async function sync(confirm = false) {
+    if (confirm && !window.confirm('Apply the held Brivo change? The people Brivo no longer lists will lose their app keys and guest passes. Only do this if those people really moved out.')) return
     setBusy(true)
-    const r = await send(`${api}/people`, 'POST', { action: 'sync' })
+    const r = await send(`${api}/people`, 'POST', { action: 'sync', confirm })
     setBusy(false)
     const d = r.data as Any
-    if (!r.ok) { notify(d.error ?? 'Sync failed.', false); return }
-    notify(`Synced ${d.total} people from Brivo: ${d.added} new, ${d.removed} no longer in Brivo${d.needsAttention ? `, ${d.needsAttention} need attention` : ''}. ${d.auto_invited ? `Automatic invites sent to ${d.auto_invited} new people.` : 'Nobody was emailed.'}${d.groupsPending ? ' Units are still loading — sync again in a minute.' : ''}`)
+    if (!r.ok) { notify(d.error ?? 'Sync failed.', false); void load(); return }
+    if (d.held) { notify(`Safety brake: ${d.heldDetail}. Nothing was removed — check the Brivo link before applying.`, false); void load(); return }
+    notify(`Synced ${d.total} people from Brivo: ${d.added} new, ${d.removed} suspended (gone from Brivo 24 h+)${d.missing ? `, ${d.missing} missing for under 24 h (no change yet)` : ''}${d.needsAttention ? `, ${d.needsAttention} need attention` : ''}. ${d.auto_invited ? `Automatic invites sent to ${d.auto_invited} new people.` : 'Nobody was emailed.'}${d.groupsPending ? ' Units are still loading — sync again in a minute.' : ''}`)
     void load()
   }
   async function upload(file: File) {
@@ -203,8 +205,14 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
       </div>}>
       <input ref={fileRef} type="file" accept=".csv,text/csv" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void upload(f) }} />
       <div style={{ fontSize: 12.5, color: MUTED, marginBottom: 10 }}>
-        {data?.last_sync ? `Last synced ${fmtWhen(data.last_sync)}.` : 'Not synced yet.'} CSV columns: first_name, last_name, email, phone, unit, type, move_in, lease_end.
+        <LinkLight h={data?.health} lastSync={data?.last_sync ?? null} /> CSV columns: first_name, last_name, email, phone, unit, type, move_in, lease_end.
       </div>
+      {data?.health?.state === 'held' && (
+        <Note tone="orange">
+          <b>Safety brake: Brivo’s list changed too much to trust.</b> {data.health.held_detail} Nobody was removed and everyone keeps their keys.
+          Check the Brivo link (Setup &amp; keys) first. If these people really moved out, <button type="button" className="sy-b line sm" disabled={busy} onClick={() => void sync(true)}>Apply anyway</button>
+        </Note>
+      )}
       {inv && (
         <div style={{ background: '#F5F5F7', borderRadius: 12, padding: '12px 14px', marginBottom: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -389,5 +397,24 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
         </Sheet>
       )}
     </Card>
+  )
+}
+
+/** People source health: green ok, amber stale, red broken, orange held by the safety brake. */
+function LinkLight({ h, lastSync }: { h?: Any | null; lastSync: string | null }) {
+  const when = h?.last_ok_at ?? lastSync
+  const map: Record<string, [string, string]> = {
+    ok: ['#30D158', 'Brivo link working'],
+    stale: ['#FF9F0A', 'Brivo link: no update in a few hours'],
+    broken: ['#FF453A', h?.last_error ? `Brivo link broken: ${h.last_error}` : 'Brivo link: no good sync in over a day'],
+    held: ['#FF9F0A', 'Brivo change held by the safety brake'],
+    never: ['#C7C7CC', 'Brivo link: not synced yet'],
+  }
+  const [color, label] = map[h?.state ?? ''] ?? ['#C7C7CC', 'Brivo link']
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 6 }}>
+      <span aria-hidden style={{ width: 8, height: 8, borderRadius: 4, background: color, display: 'inline-block' }} />
+      <span>{label}{when ? ` · last good sync ${fmtWhen(when)}` : ''}.</span>
+    </span>
   )
 }

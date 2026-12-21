@@ -28,6 +28,11 @@ export interface SiteSyncResult {
   needsAttention: number
   groupsPending: number  // unit/group lookups still loading — run again in a minute
   skippedRemovals: boolean
+  /** Missing from this sync but inside the 24-hour grace (nothing changed for them yet). */
+  missing?: number
+  /** Safety brake: people NOT removed / suspended because the change was too big to trust (link likely broken). */
+  held?: number
+  heldDetail?: string
 }
 
 /** User type from Brivo group names. A unit group means resident. */
@@ -38,6 +43,10 @@ export function personTypeFromGroups(groups: string[]): PersonType {
   if (g.some((x) => /staff|maintenance|manager|leasing|corporate|management|employee/.test(x))) return 'staff'
   if (g.some((x) => /short.?term|airbnb|str\b|guest stay/.test(x))) return 'short_term'
   if (g.some((x) => /visitor|guest/.test(x))) return 'guest'
+  // Brivo's PMS connector groups (Dec 21 2026): "<code> - <property> C" = Common (property-wide doors)
+  // and "… M" = Main (unit doors). Brivo puts every resident it assigns to a unit (subsite) in them, so
+  // membership = a resident. Checked after staff / vendor, who can also be in Common.
+  if (g.some((x) => /\s-\s.+\s[cm]$/.test(x.trim()))) return 'resident'
   return 'other'
 }
 
@@ -56,9 +65,27 @@ async function siteOrgId(siteId: string): Promise<string | null> {
   return s?.org_id ?? s?.service_dealer_id ?? s?.master_dealer_id ?? null
 }
 
-export async function syncSitePeople(siteId: string): Promise<SiteSyncResult> {
+/** Safety brake: more than this many removals or suspensions in one sync = probably a broken link, not move-outs. */
+export const brakeLimit = (activeCount: number) => Math.max(10, Math.ceil(activeCount * 0.05))
+
+/** Record how the people source is doing (migration 255). Never throws. */
+async function noteSyncHealth(siteId: string, patch: Record<string, unknown>) {
+  try {
+    await createServiceClient().from('site_people_sync').upsert({ site_id: siteId, ...patch, updated_at: new Date().toISOString() }, { onConflict: 'site_id' })
+  } catch { /* 255 not run yet */ }
+}
+
+/**
+ * Brivo → People. A broken Brivo link (a management company change, a lost connector, an empty
+ * answer) must never lock residents out, so big drops are HELD, not applied: if one sync would
+ * remove or suspend more than brakeLimit() people, those people stay as they are, staff see it on
+ * People, and only `confirmRemovals` (a person pressing Apply) lets it through. Normal move-outs
+ * (a few a day) go through on their own.
+ */
+export async function syncSitePeople(siteId: string, opts: { confirmRemovals?: boolean } = {}): Promise<SiteSyncResult> {
   const out: SiteSyncResult = { ok: false, total: 0, added: 0, updated: 0, removed: 0, needsAttention: 0, groupsPending: 0, skippedRemovals: false }
   const db = createServiceClient()
+  const started = new Date().toISOString()
   try {
     const orgId = await siteOrgId(siteId)
     if (!orgId) return { ...out, error: 'This property has no owning organization set.' }
@@ -107,6 +134,16 @@ export async function syncSitePeople(siteId: string): Promise<SiteSyncResult> {
         updated_at: now,
       }
     })
+    // Brake 1: mass suspensions. If too many active people turn inactive at once, keep them active.
+    const activeNow = (existing ?? []).filter((r) => r.active).length
+    const limit = brakeLimit(activeNow)
+    const suspending = rows.filter((r) => !r.active && before.get(r.brivo_user_id)?.active === true)
+    if (suspending.length > limit && !opts.confirmRemovals) {
+      for (const r of suspending) r.active = true
+      out.held = (out.held ?? 0) + suspending.length
+      out.heldDetail = `${suspending.length} people would be suspended`
+    }
+
     for (let i = 0; i < rows.length; i += 500) {
       const { error } = await db.from('residents').upsert(rows.slice(i, i + 500), { onConflict: 'site_id,brivo_user_id' })
       if (error) throw new Error(/person_type|site_id|brivo_groups/.test(error.message) ? 'People need migration 246.' : error.message)
@@ -129,34 +166,93 @@ export async function syncSitePeople(siteId: string): Promise<SiteSyncResult> {
         before: { groups: [...was] }, after: { groups: [...now] } })
     }
 
-    // Removals: only on a complete answer, and only Brivo-sourced rows.
+    // People Brivo lists again (or still lists): clear "missing", and lift a sync suspension (migration 256).
+    // Their app key, guest passes and call box listing come back with it — nothing was deleted.
+    for (let i = 0; i < ids.length; i += 200) {
+      await db.from('residents').update({ missing_since: null, suspended_at: null, suspended_reason: null })
+        .eq('site_id', siteId).eq('active', true).in('brivo_user_id', ids.slice(i, i + 200))
+        .or('missing_since.not.is.null,suspended_reason.not.is.null')
+        .then(() => null, () => null)
+      await db.from('residents').update({ suspended_reason: 'suspended_in_brivo', suspended_at: now })
+        .eq('site_id', siteId).eq('active', false).is('suspended_reason', null).in('brivo_user_id', ids.slice(i, i + 200))
+        .then(() => null, () => null)
+    }
+
+    // Suspensions: only on a complete, healthy answer (a failed or empty sync suspends nobody), only
+    // Brivo-sourced people, and only after they've been missing for 24 HOURS of syncs. Never deleted.
     if (groupsPending === 0 && users.length > 0) {
       const live = new Set(ids)
       const { data: active } = await db.from('residents').select('id, brivo_user_id')
         .eq('site_id', siteId).eq('source', 'brivo').eq('active', true)
-      const gone = (active ?? []).filter((r) => r.brivo_user_id && !live.has(String(r.brivo_user_id))).map((r) => r.id)
+      const missingIds = (active ?? []).filter((r) => r.brivo_user_id && !live.has(String(r.brivo_user_id))).map((r) => r.id)
+      let gone: string[] = []
+      if (missingIds.length) {
+        const ms = new Map<string, string | null>()
+        let has256 = true
+        for (let i = 0; i < missingIds.length && has256; i += 200) {
+          const r = await db.from('residents').select('id, missing_since').in('id', missingIds.slice(i, i + 200))
+          if (r.error) { has256 = false; break }
+          for (const x of r.data ?? []) ms.set(String(x.id), x.missing_since as string | null)
+        }
+        if (!has256) {
+          console.warn('[people sync] migration 256 not run — nobody suspended', siteId)
+        } else {
+          const first = missingIds.filter((id) => !ms.get(id))
+          for (let i = 0; i < first.length; i += 200) await db.from('residents').update({ missing_since: now }).in('id', first.slice(i, i + 200))
+          const cutoff = Date.now() - 24 * 3600_000
+          gone = missingIds.filter((id) => { const t = ms.get(id); return !!t && Date.parse(t) <= cutoff })
+          out.missing = missingIds.length - gone.length
+        }
+      }
+      // Brake 2: mass removals (e.g. Brivo answered for a different / emptied account).
+      if (gone.length > limit && !opts.confirmRemovals) {
+        out.held = (out.held ?? 0) + gone.length
+        out.heldDetail = [out.heldDetail, `${gone.length} people would be removed`].filter(Boolean).join(' and ')
+        gone = []
+      }
       for (let i = 0; i < gone.length; i += 200) {
-        await db.from('residents').update({ active: false, last_synced_at: now }).in('id', gone.slice(i, i + 200))
+        await db.from('residents').update({ active: false, last_synced_at: now, suspended_at: now, suspended_reason: 'not_in_source_24h' }).in('id', gone.slice(i, i + 200))
       }
       out.removed = gone.length
       const goneSet = new Set(gone)
       for (const r of existing ?? []) {
         if (!goneSet.has(r.id) || r.active === false) continue
         changes.push({ site_id: siteId, person_id: r.id, email: r.email, brivo_user_id: String(r.brivo_user_id), person_name: name(r),
-          change: 'brivo_removed', detail: 'No longer in Brivo (deleted or moved off this site in Brivo).', before: { active: true }, after: { active: false }, source: 'brivo_sync' })
+          change: 'brivo_removed', detail: 'Suspended: not in Brivo for 24 hours (deleted or moved off this site in Brivo). Restored automatically if they come back.', before: { active: true }, after: { active: false }, source: 'brivo_sync' })
       }
     } else {
       out.skippedRemovals = true
     }
 
+    // Held suspensions were reset to active above, so they never reach this log.
     await logAccessChanges(changes)
     out.ok = true
+    await noteSyncHealth(siteId, {
+      source: 'brivo', last_run_at: started, last_ok_at: started, last_error: null,
+      held_removals: out.held ?? 0, held_at: out.held ? started : null,
+      held_detail: out.held ? `${out.heldDetail}. Brivo answered with ${users.length} people (Nexus had ${activeNow} active).` : null,
+    })
     await db.from('sync_log').insert({ org_id: orgId, sync_type: 'brivo_site_people', status: 'success', upserted: rows.length, deactivated: out.removed, error_msg: null })
       .then(() => null, () => null)
     return out
   } catch (e) {
-    return { ...out, error: e instanceof Error ? e.message : String(e) }
+    const msg = e instanceof Error ? e.message : String(e)
+    await noteSyncHealth(siteId, { source: 'brivo', last_run_at: started, last_error: msg, last_error_at: started })
+    return { ...out, error: msg }
   }
+}
+
+export interface SyncHealth { state: 'ok' | 'stale' | 'broken' | 'held' | 'never'; last_ok_at: string | null; last_error: string | null; held: number; held_detail: string | null }
+
+/** Link light for People: ok (≤ 2 h), stale (≤ 26 h), broken (error or older), held (brake waiting for staff). */
+export async function syncHealth(siteId: string): Promise<SyncHealth | null> {
+  const { data, error } = await createServiceClient().from('site_people_sync').select('*').eq('site_id', siteId).maybeSingle()
+  if (error) return null
+  if (!data) return { state: 'never', last_ok_at: null, last_error: null, held: 0, held_detail: null }
+  const age = data.last_ok_at ? Date.now() - Date.parse(data.last_ok_at) : Infinity
+  const erroredAfterOk = data.last_error_at && (!data.last_ok_at || Date.parse(data.last_error_at) > Date.parse(data.last_ok_at))
+  const state: SyncHealth['state'] = data.held_removals > 0 ? 'held' : erroredAfterOk || age > 26 * 3600_000 ? 'broken' : age > 2 * 3600_000 ? 'stale' : 'ok'
+  return { state, last_ok_at: data.last_ok_at, last_error: erroredAfterOk ? data.last_error : null, held: data.held_removals ?? 0, held_detail: data.held_detail ?? null }
 }
 
 export interface CsvPerson {
