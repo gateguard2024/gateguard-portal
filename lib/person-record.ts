@@ -92,6 +92,8 @@ export async function personRecord(siteId: string, personId: string, opts: { day
   const fromMs = toMs - days * DAY
   const fromIso = new Date(fromMs).toISOString(), toIso = new Date(toMs).toISOString()
 
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  if (!UUID.test(siteId) || !UUID.test(personId)) throw new Error(`Bad ids (property "${siteId}", person "${personId}").`)
   const { data: p, error: pErr } = await db().from('residents')
     .select('id, first_name, last_name, email, phone, unit_number, person_type, source, active, starts_on, ends_on, first_seen_at, last_synced_at, brivo_user_id, invite_status')
     .eq('site_id', siteId).eq('id', personId).maybeSingle()
