@@ -1,6 +1,7 @@
 /**
  * /api/sites/[id]/people — the property's people in Nexus (residents table, migration 246).
  * GET  ?type=&attention=1&q=    → { people, counts, last_sync }
+ * GET  ?view=record&id=&days=     → { record } one person's access record (lib/person-record.ts)
  * POST { action: 'sync' }                       → read Brivo now (never emails)
  * POST { action: 'import', people: CsvPerson[] } → CSV upload (never emails)
  * Invites (Phase 3, lib/people-invites.ts — the same sender the Manager portal will use):
@@ -19,6 +20,8 @@ import { createServiceClient } from '@/lib/supabase'
 import { PHOTO_BUCKET } from '@/lib/move-in'
 import { assignBrivoFob, assignBrivoPin, assignBrivoUserToGroup, createBrivoUser, getSiteBrivoToken, listBrivoGroups } from '@/lib/brivo'
 import { addSitePerson, ensurePeopleFromAppAccess, importSitePeople, syncSitePeople, type CsvPerson } from '@/lib/site-people-sync'
+import { personRecord } from '@/lib/person-record'
+import { logAccessChange, logAccessChanges, sourceOf } from '@/lib/access-changes'
 import { MAX_PER_SEND, autoInviteNewPeople, cancelInvites, getInviteSettings, inviteLog, planInvites, saveInviteSettings, sendInvites, textInvite } from '@/lib/people-invites'
 
 
@@ -31,6 +34,11 @@ export async function peopleGET(siteId: string, sp: URLSearchParams) {
       const groups = (await listBrivoGroups(t.token, t.apiKey, t.brivoSiteId)).sort((a, b) => a.name.localeCompare(b.name))
       return NextResponse.json({ groups })
     } catch (e) { return NextResponse.json({ groups: [], error: e instanceof Error ? e.message : 'Brivo unavailable' }) }
+  }
+  // One person's full access record (Brivo status/groups/credentials, every door event, every access change).
+  if (sp.get('view') === 'record') {
+    const rec = await personRecord(siteId, String(sp.get('id') ?? ''), { days: Number(sp.get('days')) || 90, to: sp.get('to') ?? undefined })
+    return rec ? NextResponse.json({ record: rec }) : NextResponse.json({ error: 'Person not found.' }, { status: 404 })
   }
   if (sp.get('view') === 'invites') {
     return NextResponse.json({ settings: await getInviteSettings(siteId), log: await inviteLog(siteId), max_per_send: MAX_PER_SEND })
@@ -106,7 +114,7 @@ export async function peoplePOST(siteId: string, body: Record<string, any>, acto
   }
   if ((body.action === 'remove_access' || body.action === 'restore_access') && ids?.length) {
     const db = createServiceClient()
-    const { data: ppl } = await db.from('residents').select('id, email').eq('site_id', siteId).in('id', ids)
+    const { data: ppl } = await db.from('residents').select('id, email, first_name, last_name, brivo_user_id').eq('site_id', siteId).in('id', ids)
     const emails = (ppl ?? []).map((p) => String(p.email ?? '').toLowerCase()).filter(Boolean)
     if (!emails.length) return NextResponse.json({ error: 'No email on file — nothing to turn off.' }, { status: 400 })
     const on = body.action === 'restore_access'
@@ -121,6 +129,14 @@ export async function peoplePOST(siteId: string, body: Record<string, any>, acto
     }
     await db.from('site_events').insert({ site_id: siteId, event_type: 'app_access', event_source: 'nexus',
       title: `${on ? 'App access turned back on' : 'App access removed'}: ${emails.join(', ')}`, summary: `By ${user.name}` }).then(() => null, () => null)
+    await logAccessChanges((ppl ?? []).filter((p) => p.email).map((p) => ({
+      site_id: siteId, person_id: p.id, email: p.email, brivo_user_id: p.brivo_user_id ? String(p.brivo_user_id) : null,
+      person_name: `${p.first_name ?? ''} ${p.last_name ?? ''}`.trim(),
+      change: on ? 'app_access_restored' : 'app_access_removed',
+      detail: on ? 'GateGuard Access app key turned back on.' : `GateGuard Access app key turned off${passes ? `; ${passes} guest pass(es) and open invites cancelled` : '; open invites cancelled'}.`,
+      before: { app_access: !on }, after: { app_access: on },
+      source: sourceOf(user.id), actor_id: user.id, actor_name: user.name,
+    })))
     return NextResponse.json({ ok: true, keys: acc?.length ?? 0, passes })
   }
   if (body.action === 'do_not_invite' && ids?.length) {
@@ -171,6 +187,17 @@ export async function peoplePOST(siteId: string, body: Record<string, any>, acto
       } catch (e) {
         notes.push(`Brivo: ${e instanceof Error ? e.message : 'failed'}`)
       }
+    }
+    {
+      const p = body.person ?? {}
+      await logAccessChange({
+        site_id: siteId, person_id: r.id, email: p.email ? String(p.email) : null,
+        person_name: `${p.first_name ?? ''} ${p.last_name ?? ''}`.trim(),
+        change: r.updated ? 'person_updated' : 'person_added',
+        detail: [`${r.updated ? 'Updated' : 'Added'} as ${p.type ?? 'resident'}${p.unit ? `, unit ${p.unit}` : ''}`, ...notes.filter((n) => /^Added in Brivo/.test(n))].join('. ') + '.',
+        after: { type: p.type ?? null, unit: p.unit ?? null, starts_on: p.starts_on ?? null, ends_on: p.ends_on ?? null, brivo_groups: bv?.groups ?? [], pin_set: !!bv?.pin, fob_added: !!bv?.fob },
+        source: sourceOf(user.id), actor_id: user.id, actor_name: user.name,
+      })
     }
     let invited = false
     let inviteError: string | null = null

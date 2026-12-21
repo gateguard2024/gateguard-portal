@@ -8,6 +8,7 @@
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { type Any, Card, Field, MUTED, Note, Sheet, fmtWhen, getJson, send, type SiteCtx } from './shared'
+import { PersonRecordSheet } from './PersonRecordSheet'
 
 const TYPE_LABEL: Record<string, string> = { resident: 'Resident', household: 'Household', staff: 'Staff', vendor: 'Vendor', short_term: 'Short-term', guest: 'Guest', other: 'Other' }
 const SKIP: Record<string, string> = { no_email: 'no email', do_not_invite: 'marked don’t invite', type_off: 'type not invited at this property', already_invited: 'already invited', has_app: 'already has the app', inactive: 'no longer here' }
@@ -53,6 +54,7 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
   const [showLog, setShowLog] = useState(false)
   const blank = { type: 'resident', first_name: '', last_name: '', email: '', phone: '', unit: '', starts_on: '', ends_on: '', invite: true, photo: '', brivo: false, groups: [] as string[], pin: '', fob: '' }
   const [adding, setAdding] = useState<typeof blank | null>(null)
+  const [record, setRecord] = useState<{ id: string; name: string } | null>(null)
   const [bGroups, setBGroups] = useState<{ id: string; name: string }[] | null>(null)
   const [gq, setGq] = useState('')
   const photoRef = useRef<HTMLInputElement>(null)
@@ -270,6 +272,7 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
               </div>
             </div>
             <span style={{ fontSize: 12, color: p.app_access === 'off' ? '#B3261E' : p.invite_status === 'set_up' || p.app_access === 'on' ? '#1A7F37' : MUTED, whiteSpace: 'nowrap' }}>{p.app_access === 'off' ? 'Access removed' : p.do_not_invite ? 'Don’t invite' : p.invite_status === 'set_up' || p.app_access === 'on' ? 'Has the app' : p.invite_status === 'sent' ? 'Invited' : 'Not invited'}</span>
+            <button type="button" className="sy-b line sm" style={{ marginLeft: 8 }} onClick={() => setRecord({ id: p.id, name: `${p.first_name} ${p.last_name}`.trim() })}>Record</button>
             {p.app_access && <button type="button" className="sy-b line sm" style={{ marginLeft: 8, ...(p.app_access === 'on' ? { color: '#B3261E' } : {}) }} disabled={busy} onClick={() => void setAccess(p, p.app_access === 'off')}>{p.app_access === 'off' ? 'Turn back on' : 'Remove access'}</button>}
             {inv && inv.settings.mode !== 'off' && p.invite_status !== 'set_up' && (
               <div style={{ display: 'flex', gap: 6, marginLeft: 8 }}>
@@ -281,6 +284,7 @@ export function SitePeopleCard({ ctx }: { ctx: SiteCtx }) {
           </div>
         ))}
       {shown.length === 300 && <div style={{ fontSize: 12.5, color: MUTED, marginTop: 6 }}>Showing the first 300 — search to narrow.</div>}
+      {record && <PersonRecordSheet api={api} personId={record.id} name={record.name} onClose={() => setRecord(null)} />}
       {adding && (
         <Sheet title="Add a person" sub="Profile, access and credentials in one place. Their GateGuard key turns on when they finish the setup email." onClose={() => setAdding(null)} locked={busy} width={640}>
           <div style={{ display: 'grid', gap: 18 }}>

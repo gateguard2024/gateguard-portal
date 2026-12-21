@@ -16,6 +16,7 @@ import { sendEmail } from '@/lib/email-sender'
 import { renderGuestPassEmail } from '@/lib/guest-pass-email'
 import { ensureResidentLogin } from '@/lib/resident-login'
 import { activeAccessRows } from '@/lib/mobile-resident'
+import { logAccessChanges, sourceOf, type AccessChange } from '@/lib/access-changes'
 import { sendResidentWelcome } from '@/lib/resident-welcome-send'
 
 export type PassType = 'guest' | 'vendor' | 'staff' | 'short_term'
@@ -189,17 +190,42 @@ export async function createPass(n: NewPass): Promise<{ ok: true; id: string } |
     summary: `Pass by ${host.name}`,
     metadata: { pass_id: data.id, pass_type: n.type, from: start.toISOString(), to: end.toISOString() },
   }).then(() => null, () => null)
+  {
+    const when = `${start.toLocaleString('en-US', { timeZone: 'America/New_York' })} – ${end.toLocaleString('en-US', { timeZone: 'America/New_York' })} ET`
+    const src = host.kind === 'app' ? 'app' as const : sourceOf(host.userId)
+    const rows: AccessChange[] = [{
+      site_id: n.siteId, person_id: personId, email, person_name: `${first} ${last}`.trim(),
+      change: accessId ? 'app_access_granted' : 'pass_issued',
+      detail: accessId ? `${n.type} access in the GateGuard Access app, ${when}.` : `${n.type === 'guest' ? 'Guest' : 'Short-term'} pass link, ${when}. Sent by ${host.name}.`,
+      after: { pass_id: data.id, pass_type: n.type, starts_at: start.toISOString(), ends_at: end.toISOString() },
+      source: src, actor_id: host.userId, actor_name: host.name,
+    }]
+    if (host.kind === 'app') rows.push({
+      site_id: n.siteId, person_id: host.residentId, email: host.email, person_name: host.name,
+      change: 'guest_pass_sent', detail: `Sent a guest pass to ${first} ${last}`.trim() + ` (${email}), ${when}.`,
+      after: { pass_id: data.id, guest_email: email, starts_at: start.toISOString(), ends_at: end.toISOString() },
+      source: 'app', actor_id: host.userId, actor_name: host.name,
+    })
+    await logAccessChanges(rows)
+  }
   return { ok: true, id: data.id }
 }
 
-export async function cancelPass(siteId: string, passId: string, by: string, onlyHostEmail?: string): Promise<{ ok: boolean; error?: string }> {
-  let q = db().from('guest_passes').select('id, status, access_id').eq('id', passId).eq('site_id', siteId)
+export async function cancelPass(siteId: string, passId: string, by: string, onlyHostEmail?: string, byId?: string): Promise<{ ok: boolean; error?: string }> {
+  let q = db().from('guest_passes').select('id, status, access_id, pass_type, first_name, last_name, email, person_id, host_kind, host_email, host_name').eq('id', passId).eq('site_id', siteId)
   if (onlyHostEmail) q = q.eq('host_email', onlyHostEmail)
   const { data: p } = await q.maybeSingle()
   if (!p) return { ok: false, error: 'Pass not found.' }
   if (p.status !== 'active') return { ok: true }
   await db().from('guest_passes').update({ status: 'cancelled', cancelled_by: by, cancelled_at: new Date().toISOString() }).eq('id', passId)
   if (p.access_id) await db().from('resident_app_access').update({ active: false, updated_at: new Date().toISOString() }).eq('id', p.access_id)
+  await logAccessChanges([{
+    site_id: siteId, person_id: p.person_id ?? null, email: p.email, person_name: `${p.first_name ?? ''} ${p.last_name ?? ''}`.trim(),
+    change: p.access_id ? 'app_access_removed' : 'pass_cancelled',
+    detail: `${p.pass_type} pass cancelled by ${by}${p.host_kind === 'app' && onlyHostEmail ? ' (in the app)' : ''}.`,
+    before: { pass_id: p.id, status: 'active' }, after: { status: 'cancelled' },
+    source: onlyHostEmail ? 'app' : sourceOf(byId), actor_id: byId ?? null, actor_name: by,
+  }])
   return { ok: true }
 }
 

@@ -960,7 +960,7 @@ export async function updateBrivoUser(token: string, apiKey: string, userId: str
 }
 
 /** Map a user's credentials to a compact, UI-friendly shape. */
-export async function getBrivoUserCredentialSummary(token: string, apiKey: string, userId: string): Promise<Array<{ id: string; label: string; type: string; isPass: boolean; active: boolean; effectiveFrom: string | null; effectiveTo: string | null }>> {
+export async function getBrivoUserCredentialSummary(token: string, apiKey: string, userId: string): Promise<Array<{ id: string; label: string; type: string; isPass: boolean; reference?: string | null; active: boolean; effectiveFrom: string | null; effectiveTo: string | null }>> {
   const creds = await listBrivoUserCredentials(token, apiKey, userId)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return (creds as any[]).map(c => {
@@ -970,6 +970,7 @@ export async function getBrivoUserCredentialSummary(token: string, apiKey: strin
       label: c.credentialFormat?.name ?? c.type ?? c.referenceId ?? 'Credential',
       type: String(c.type ?? c.credentialFormat?.name ?? 'credential'),
       isPass: /mobile|bmp|pass/i.test(fmt),
+      reference: c.referenceId ?? c.reference ?? null,
       active: c.suspended !== true && c.disabled !== true,
       effectiveFrom: c.effectiveFrom ?? c.effective ?? null,
       effectiveTo: c.expiration ?? c.effectiveTo ?? null,

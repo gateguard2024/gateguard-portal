@@ -34,7 +34,7 @@ export async function passesPOST(siteId: string, body: Record<string, any>, acto
     return NextResponse.json(r, { status: r.ok ? 200 : 400 })
   }
   if (b.action === 'cancel') {
-    const r = await cancelPass(siteId, String(b.pass_id ?? ''), user.name)
+    const r = await cancelPass(siteId, String(b.pass_id ?? ''), user.name, undefined, user.id)
     return NextResponse.json(r, { status: r.ok ? 200 : 400 })
   }
   if (b.action === 'guest_door') {

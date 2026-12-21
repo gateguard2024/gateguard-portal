@@ -1,6 +1,6 @@
 /**
  * lib/brivo-events-store.ts — Brivo door events per property (migrations 241 + 243).
- * We KEEP 90 days (Residents flags people with no door use in 60+ days) and fill in
+ * We KEEP 25 months (person records / disputes; Residents flags people with no door use in 60+ days) and fill in
  * the last 30 the first time.
  *
  * Brivo answers at most 2 days per request, so screens can't ask it for a month.
@@ -12,7 +12,7 @@
  *   2. with what's left, keep filling older history back from `backfilled_from`
  *      (migration 243) toward 30 days ago — a few thousand events per run, so a
  *      busy property's month fills in over a few hours without hurting screens.
- * Only door / gate events are stored. pruneOld() deletes anything older than 90 days.
+ * Only door / gate events are stored. pruneOld() deletes anything older than KEEP_DAYS.
  *
  * Screens call recentSiteEvents(): stored events + a live top-up from Brivo for
  * anything after the last sync, newest first. If migration 241 hasn't run, it
@@ -52,7 +52,8 @@ export async function nameEvents(siteId: string, events: BrivoEvent[]): Promise<
 }
 
 const db = () => createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
-export const KEEP_DAYS = 90
+// Door events are evidence (a resident's record for a dispute or court, Dec 21 2026): keep 25 months.
+export const KEEP_DAYS = 760
 export const BACKFILL_DAYS = 30
 const DAY = 864e5
 const OVERLAP = 10 * 60_000 // re-read the last 10 minutes each run (late events), duplicates are ignored
@@ -65,11 +66,18 @@ const toEvent = (r: Row): BrivoEvent => ({ id: r.brivo_event_id, occurred: r.occ
 /** Save events for a site; duplicates (same Brivo id) are skipped. */
 async function store(siteId: string, events: BrivoEvent[]): Promise<{ saved: number; error: string | null }> {
   // Access events only — camera / video events aren't kept (isAccessEvent).
-  const rows = events.filter(e => e.occurred && isAccessEvent(e)).map(e => ({ site_id: siteId, brivo_event_id: e.id, occurred_at: e.occurred!, action: e.action, actor: e.actor, door: e.door }))
+  // actor_id / credential (migration 254) let a person's record find their events by Brivo id.
+  const rows = events.filter(e => e.occurred && isAccessEvent(e)).map(e => ({ site_id: siteId, brivo_event_id: e.id, occurred_at: e.occurred!, action: e.action, actor: e.actor, door: e.door, actor_id: e.actor_id ?? null, credential: e.credential ?? null }))
   let saved = 0
+  let withIds = true
   for (let i = 0; i < rows.length; i += 500) {
     const part = rows.slice(i, i + 500)
-    const { error } = await db().from('brivo_events').upsert(part, { onConflict: 'site_id,brivo_event_id', ignoreDuplicates: true })
+    const send = withIds ? part : part.map(({ actor_id, credential, ...r }) => r) // eslint-disable-line @typescript-eslint/no-unused-vars
+    let { error } = await db().from('brivo_events').upsert(send, { onConflict: 'site_id,brivo_event_id', ignoreDuplicates: true })
+    if (error && withIds && /actor_id|credential/.test(error.message)) {
+      withIds = false // 254 not run yet — save without the new columns
+      ;({ error } = await db().from('brivo_events').upsert(part.map(({ actor_id, credential, ...r }) => r), { onConflict: 'site_id,brivo_event_id', ignoreDuplicates: true })) // eslint-disable-line @typescript-eslint/no-unused-vars
+    }
     if (error) return { saved, error: error.message }
     saved += part.length
   }

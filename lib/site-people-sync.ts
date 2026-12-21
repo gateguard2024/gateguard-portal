@@ -12,6 +12,7 @@
  *    at least one person) — a half answer never switches people off.
  *  - People added by CSV / portal / move-in are never switched off by this sync.
  */
+import { logAccessChanges, type AccessChange } from '@/lib/access-changes'
 import { createServiceClient } from '@/lib/supabase'
 import { getSiteBrivoToken, listBrivoUsersEx, type BrivoUser } from '@/lib/brivo'
 
@@ -78,8 +79,9 @@ export async function syncSitePeople(siteId: string): Promise<SiteSyncResult> {
       await db.from('residents').update({ site_id: siteId }).eq('org_id', orgId).is('site_id', null).in('brivo_user_id', ids.slice(i, i + 200))
     }
 
-    const { data: existing } = await db.from('residents').select('id, brivo_user_id').eq('site_id', siteId)
+    const { data: existing } = await db.from('residents').select('id, brivo_user_id, active, brivo_groups, first_name, last_name, email').eq('site_id', siteId)
     const known = new Set((existing ?? []).map((r) => String(r.brivo_user_id)))
+    const before = new Map((existing ?? []).filter((r) => r.brivo_user_id).map((r) => [String(r.brivo_user_id), r]))
 
     const now = new Date().toISOString()
     const rows = users.map((u) => {
@@ -110,6 +112,23 @@ export async function syncSitePeople(siteId: string): Promise<SiteSyncResult> {
       if (error) throw new Error(/person_type|site_id|brivo_groups/.test(error.message) ? 'People need migration 246.' : error.message)
     }
 
+    // Access log (migration 254): what changed in Brivo since the last sync. Changes made directly in
+    // Brivo are dated when Nexus first SEES them (hourly); Brivo's own admin log has the exact minute.
+    const changes: AccessChange[] = []
+    const name = (r: { first_name?: string | null; last_name?: string | null }) => `${r.first_name ?? ''} ${r.last_name ?? ''}`.trim()
+    const firstSync = before.size === 0
+    for (const r of rows) {
+      const old = before.get(r.brivo_user_id)
+      const base = { site_id: siteId, email: r.email, brivo_user_id: r.brivo_user_id, person_name: name(r), source: 'brivo_sync' as const }
+      if (!old) { if (!firstSync) changes.push({ ...base, change: 'brivo_added', detail: `Seen in Brivo for the first time${r.brivo_groups.length ? ` (groups: ${r.brivo_groups.join(', ')})` : ''}.`, after: { active: r.active, groups: r.brivo_groups } }); continue }
+      if (old.active !== r.active) changes.push({ ...base, person_id: old.id, change: r.active ? 'brivo_reactivated' : 'brivo_suspended', detail: r.active ? 'Active again in Brivo.' : 'Suspended or turned off in Brivo.', before: { active: old.active }, after: { active: r.active } })
+      const was = new Set((old.brivo_groups ?? []) as string[]), now = new Set(r.brivo_groups)
+      const added = [...now].filter((g) => !was.has(g)), removed = [...was].filter((g) => !now.has(g))
+      if (added.length || removed.length) changes.push({ ...base, person_id: old.id, change: 'brivo_groups_changed',
+        detail: [added.length ? `Added to ${added.join(', ')}` : '', removed.length ? `Removed from ${removed.join(', ')}` : ''].filter(Boolean).join('; ') + ' (in Brivo).',
+        before: { groups: [...was] }, after: { groups: [...now] } })
+    }
+
     // Removals: only on a complete answer, and only Brivo-sourced rows.
     if (groupsPending === 0 && users.length > 0) {
       const live = new Set(ids)
@@ -120,10 +139,17 @@ export async function syncSitePeople(siteId: string): Promise<SiteSyncResult> {
         await db.from('residents').update({ active: false, last_synced_at: now }).in('id', gone.slice(i, i + 200))
       }
       out.removed = gone.length
+      const goneSet = new Set(gone)
+      for (const r of existing ?? []) {
+        if (!goneSet.has(r.id) || r.active === false) continue
+        changes.push({ site_id: siteId, person_id: r.id, email: r.email, brivo_user_id: String(r.brivo_user_id), person_name: name(r),
+          change: 'brivo_removed', detail: 'No longer in Brivo (deleted or moved off this site in Brivo).', before: { active: true }, after: { active: false }, source: 'brivo_sync' })
+      }
     } else {
       out.skippedRemovals = true
     }
 
+    await logAccessChanges(changes)
     out.ok = true
     await db.from('sync_log').insert({ org_id: orgId, sync_type: 'brivo_site_people', status: 'success', upserted: rows.length, deactivated: out.removed, error_msg: null })
       .then(() => null, () => null)
