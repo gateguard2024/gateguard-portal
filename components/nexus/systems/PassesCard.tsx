@@ -10,7 +10,7 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { type Any, Card, Field, MUTED, Note, Sheet, fmtWhen, getJson, send, type SiteCtx } from './shared'
 
 const PASS_LABEL: Record<string, string> = { guest: 'Guest', vendor: 'Vendor', staff: 'Staff', short_term: 'Short-term renter' }
-const HOST_LABEL: Record<string, string> = { resident: 'Residents', household: 'Household members', vendor: 'Vendors', short_term: 'Short-term renters' }
+const HOST_LABEL: Record<string, string> = { resident: 'Residents', household: 'Household members', vendor: 'Vendors', staff: 'Staff', short_term: 'Short-term renters' }
 const day = (d: Date) => d.toISOString().slice(0, 10)
 const when = (s: string, e: string) => `${new Date(s).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${new Date(e).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`
 

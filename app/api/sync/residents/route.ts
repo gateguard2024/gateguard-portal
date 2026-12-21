@@ -16,6 +16,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth }                      from '@clerk/nextjs/server'
 import { syncAllResidents }          from '@/lib/resident-sync'
+import { syncSitePeople }            from '@/lib/site-people-sync'
+import { createServiceClient }       from '@/lib/supabase'
 
 export const maxDuration = 300  // allow up to 5 min for large portfolios
 
@@ -68,6 +70,19 @@ export async function GET(req: NextRequest) {
   const t0      = Date.now()
   const results = await syncAllResidents(orgIdFilter)
 
+  // GateGuard Access move-outs: refresh People from Brivo at every property that has app users,
+  // so someone removed in Brivo loses their app key (and their guest passes) within the hour.
+  const people: { site_id: string; removed: number; error?: string }[] = []
+  if (!orgIdFilter) {
+    const { data: acc } = await createServiceClient().from('resident_app_access').select('site_id').eq('active', true)
+    const sites = Array.from(new Set((acc ?? []).map(a => String(a.site_id)).filter(Boolean)))
+    for (const siteId of sites) {
+      if (Date.now() - t0 > 240_000) break // stay inside the 5-minute limit; the next hour continues
+      const r = await syncSitePeople(siteId).catch(e => ({ ok: false, removed: 0, error: e instanceof Error ? e.message : String(e) }))
+      people.push({ site_id: siteId, removed: r.removed ?? 0, ...(r.error ? { error: r.error } : {}) })
+    }
+  }
+
   const summary = {
     timestamp:   new Date().toISOString(),
     duration_ms: Date.now() - t0,
@@ -79,6 +94,7 @@ export async function GET(req: NextRequest) {
       errors:      results.filter(r => r.error).length,
     },
     results,
+    people,
   }
 
   console.log('[sync/residents] Complete:', JSON.stringify(summary.total))

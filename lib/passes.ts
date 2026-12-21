@@ -15,6 +15,7 @@ import { getSiteBrivoToken, unlockBrivoDoor } from '@/lib/brivo'
 import { sendEmail } from '@/lib/email-sender'
 import { renderGuestPassEmail } from '@/lib/guest-pass-email'
 import { ensureResidentLogin } from '@/lib/resident-login'
+import { activeAccessRows } from '@/lib/mobile-resident'
 import { sendResidentWelcome } from '@/lib/resident-welcome-send'
 
 export type PassType = 'guest' | 'vendor' | 'staff' | 'short_term'
@@ -31,6 +32,7 @@ export const DEFAULT_RULES: Record<string, GuestRule> = {
   resident: { allow: true, max_days: 30, max_active: 10 },
   household: { allow: true, max_days: 30, max_active: 10 },
   vendor: { allow: false, max_days: 30, max_active: 10 },
+  staff: { allow: false, max_days: 7, max_active: 5 },
   short_term: { allow: false, max_days: 7, max_active: 2 },
 }
 const DAY = 86_400_000
@@ -242,11 +244,11 @@ export async function setGuestDoor(siteId: string, openingId: string, on: boolea
   return error ? { error: /guest_access/.test(error.message) ? 'Guest doors need migration 249.' : error.message } : {}
 }
 
-type PassRow = { id: string; site_id: string; pass_type: string; first_name: string; starts_at: string; ends_at: string; status: string; open_count: number; last_open_at: string | null }
+type PassRow = { id: string; site_id: string; pass_type: string; first_name: string; starts_at: string; ends_at: string; status: string; open_count: number; last_open_at: string | null; host_kind: string | null; host_email: string | null }
 
 async function passByToken(token: string): Promise<PassRow | null> {
   if (!/^[a-f0-9]{64}$/.test(token)) return null
-  const { data } = await db().from('guest_passes').select('id, site_id, pass_type, first_name, starts_at, ends_at, status, open_count, last_open_at').eq('token', token).maybeSingle()
+  const { data } = await db().from('guest_passes').select('id, site_id, pass_type, first_name, starts_at, ends_at, status, open_count, last_open_at, host_kind, host_email').eq('token', token).maybeSingle()
   return (data as PassRow) ?? null
 }
 
@@ -258,12 +260,28 @@ function passState(p: PassRow): 'active' | 'not_yet' | 'ended' | 'cancelled' {
   return 'active'
 }
 
+/** A pass sent from the app stops when its host's access stops (moved out, lease ended, removed). */
+async function hostStillHere(p: PassRow): Promise<boolean> {
+  if (p.host_kind !== 'app' || !p.host_email) return true // staff-made passes don't depend on a resident
+  try {
+    return (await activeAccessRows([p.host_email.toLowerCase()], p.site_id)).length > 0
+  } catch {
+    return true // a lookup hiccup must not lock a guest out (Rule 3); the next tap checks again
+  }
+}
+
+async function passStateNow(p: PassRow): Promise<ReturnType<typeof passState>> {
+  const state = passState(p)
+  if (state === 'cancelled' || state === 'ended') return state
+  return (await hostStillHere(p)) ? state : 'ended'
+}
+
 /** What the guest's pass page shows. */
 export async function passView(token: string) {
   const p = await passByToken(token)
   if (!p) return null
   const { data: site } = await db().from('sites').select('name, primary_contact_phone').eq('id', p.site_id).maybeSingle()
-  const state = passState(p)
+  const state = await passStateNow(p)
   return {
     first_name: p.first_name, property: site?.name ?? 'Your community', office_phone: site?.primary_contact_phone ?? null,
     starts_at: p.starts_at, ends_at: p.ends_at, state,
@@ -275,7 +293,7 @@ export async function passView(token: string) {
 export async function openWithPass(token: string, openingId: string): Promise<{ ok: boolean; error?: string; door?: string }> {
   const p = await passByToken(token)
   if (!p) return { ok: false, error: 'This pass isn’t valid.' }
-  const state = passState(p)
+  const state = await passStateNow(p)
   if (state !== 'active') return { ok: false, error: state === 'not_yet' ? 'This pass hasn’t started yet.' : state === 'cancelled' ? 'This pass was cancelled.' : 'This pass has ended.' }
   if (p.last_open_at && Date.now() - new Date(p.last_open_at).getTime() < 4000) return { ok: false, error: 'Just opened — give it a few seconds.' }
   const door = (await passDoors(p.site_id, p.pass_type)).find((d) => d.id === openingId)

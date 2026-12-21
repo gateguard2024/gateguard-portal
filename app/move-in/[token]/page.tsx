@@ -190,7 +190,7 @@ function Done({ view, token }: { view: View; token: string }) {
         <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
           {[
             ['1', platform === 'other' ? 'Get the GateGuard app' : `Get the app from ${platform === 'ios' ? 'the App Store' : 'Google Play'}`],
-            ['2', `Sign in with ${view.email}`],
+            ['2', `Tap Create account and use ${view.email}`],
             ['3', 'Enter the 6-digit code we send — no password'],
           ].map(([n, t]) => (
             <div key={n} style={{ display: 'flex', gap: 12, alignItems: 'center', textAlign: 'left' }}>

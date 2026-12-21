@@ -88,7 +88,7 @@ export function renderResidentWelcomeEmail(input: ResidentWelcomeEmailInput): { 
     <tr><td style="background:#fff;padding:28px 32px 8px 32px;">
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%">
         ${step(1, 'Download the GateGuard app', `${storeButton(appStore, 'Download on the', 'App Store')}${storeButton(play, 'GET IT ON', 'Google Play')}`)}
-        ${step(2, 'Sign in with this email', `Use <span style="color:${INK};font-weight:600;">${email}</span>. No password — we send a 6-digit code to this inbox.`)}
+        ${step(2, 'Tap Create account', `Use <span style="color:${INK};font-weight:600;">${email}</span>. No password — we send a 6-digit code to this inbox. After that you stay signed in.`)}
         ${step(3, 'Swipe to open', 'Your gates and doors are ready the moment you sign in. No key, no fob, no code to redeem.')}
       </table>
     </td></tr>
@@ -128,7 +128,7 @@ export function renderResidentWelcomeEmail(input: ResidentWelcomeEmailInput): { 
     `Your phone is now your key at ${input.propertyName}${input.unit ? ` · Unit ${input.unit}` : ''}.`,
     '',
     `1. Download the GateGuard app: App Store ${appStore} · Google Play ${play}`,
-    `2. Sign in with this email: ${input.email} — we send a 6-digit code, no password.`,
+    `2. Tap Create account and use this email: ${input.email} — we send a 6-digit code, no password. You stay signed in after that.`,
     '3. Swipe to open. No key, no fob, no code to redeem.',
     '',
     input.officePhone ? `Questions? ${input.propertyName} leasing office: ${input.officePhone}` : `Questions? Contact the ${input.propertyName} leasing office.`,

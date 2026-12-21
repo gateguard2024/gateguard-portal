@@ -43,14 +43,15 @@ export async function getMobileCaller(): Promise<MobileCaller | null> {
   return { userId, name, emails, meta: (user.publicMetadata ?? {}) as Record<string, unknown> }
 }
 
-/** Active access rows for this caller (by verified email). Links clerk_user_id on first use. */
-export async function getAccessRows(caller: MobileCaller): Promise<AccessRow[]> {
-  if (caller.emails.length === 0) return []
-  const { data, error } = await db()
-    .from('resident_app_access')
-    .select('*')
-    .in('email', caller.emails)
-    .eq('active', true)
+/**
+ * Active access rows for these emails, with every "has this person left?" rule applied.
+ * Used by the app (every call) and by guest passes (a pass dies with its host's access).
+ */
+export async function activeAccessRows(emails: string[], siteId?: string): Promise<AccessRow[]> {
+  if (emails.length === 0) return []
+  let q = db().from('resident_app_access').select('*').in('email', emails).eq('active', true)
+  if (siteId) q = q.eq('site_id', siteId)
+  const { data, error } = await q
   if (error) throw new Error(`resident_app_access lookup failed: ${error.message}`)
   // Vendor / staff passes end on their own (migration 249 ends_at).
   const now = Date.now()
@@ -58,17 +59,27 @@ export async function getAccessRows(caller: MobileCaller): Promise<AccessRow[]> 
   // Gone from the property = no key (decided 2026-11-16): the property's people list says they left
   // (removed in Brivo / CSV), or their lease ended more than 72 hours ago. Checked on every call — no timer.
   if (rows.length) {
-    const { data: people } = await db().from('residents').select('site_id, email, active, ends_on')
-      .in('site_id', Array.from(new Set(rows.map(r => r.site_id)))).in('email', caller.emails)
+    const { data: people } = await db().from('residents').select('site_id, email, active, ends_on, source')
+      .in('site_id', Array.from(new Set(rows.map(r => r.site_id)))).in('email', emails)
     if (people?.length) {
       const graceMs = 72 * 3600_000
       const ok = (p: { active: boolean; ends_on: string | null }) => p.active && (!p.ends_on || new Date(`${p.ends_on}T23:59:59Z`).getTime() + graceMs > now)
       rows = rows.filter(r => {
-        const mine = people.filter(p => p.site_id === r.site_id && String(p.email ?? '').toLowerCase() === r.email)
-        return mine.length === 0 || mine.some(ok) // not on the list (move-in only) = keep
+        const all = people.filter(p => p.site_id === r.site_id && String(p.email ?? '').toLowerCase() === r.email)
+        // Brivo is the property's list of who lives here: when they're on it, it decides (a leftover
+        // move-in row must not keep a moved-out resident's key alive).
+        const brivo = all.filter(p => p.source === 'brivo')
+        const mine = brivo.length ? brivo : all
+        return mine.length === 0 || mine.some(ok) // not on any list (move-in only) = keep
       })
     }
   }
+  return rows
+}
+
+/** Active access rows for this caller (by verified email). Links clerk_user_id on first use. */
+export async function getAccessRows(caller: MobileCaller): Promise<AccessRow[]> {
+  const rows = await activeAccessRows(caller.emails)
   const toLink = rows.filter(r => r.clerk_user_id !== caller.userId).map(r => r.id)
   if (toLink.length) {
     await db().from('resident_app_access')

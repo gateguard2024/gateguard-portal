@@ -2,7 +2,7 @@
 export const dynamic = 'force-static'
 export const metadata = { title: 'Privacy Policy · GateGuard' }
 
-const UPDATED = 'July 2026'
+const UPDATED = 'December 2026'
 
 export default function PrivacyPolicyPage() {
   return (
@@ -16,7 +16,8 @@ export default function PrivacyPolicyPage() {
           Gate Guard, LLC (&ldquo;Gate Guard,&rdquo; &ldquo;we,&rdquo; &ldquo;us&rdquo;) provides access-control, video, and
           property-management software for security dealers and the properties they serve. This policy explains what
           information we collect, how we use it, and the choices you have. It applies to our web application at
-          portal.gateguard.co and the customer portals we host for properties.
+          portal.gateguard.co, the customer portals we host for properties, and the GateGuard Access mobile app for
+          residents, staff, and guests.
         </Section>
 
         <Section title="Information we collect">
@@ -27,6 +28,22 @@ export default function PrivacyPolicyPage() {
             <li><b>Billing information</b> — invoices, balances, and payment status. Payments are processed by QuickBooks/Intuit; we do not store full card or bank details.</li>
             <li><b>Usage &amp; device data</b> — log data, IP address, and browser information used to operate and secure the service.</li>
           </ul>
+        </Section>
+
+        <Section title="GateGuard Access mobile app">
+          The app lets residents and approved users open the doors and gates their property gave them, see those
+          entrances on camera, and send guest passes. To do that it uses:
+          <ul style={ul}>
+            <li><b>Your email or mobile number</b> — to sign you in with a one-time code and match you to the invite your property sent.</li>
+            <li><b>Your access</b> — which properties, doors, and gates you can use, as set by the property.</li>
+            <li><b>Activity</b> — each door or gate you open, each guest pass you send, with the time. Properties use this record for safety and security.</li>
+            <li><b>Camera pictures</b> — still pictures of the entrances you can open, shown to you in the app. The app does not use your phone&rsquo;s camera, microphone, contacts, or location.</li>
+          </ul>
+          The app has no ads and no tracking across other apps or websites. Your property manager can see your access and activity for their property.
+        </Section>
+
+        <Section title="Deleting your app account">
+          In the app, go to <b>Account &rarr; Delete my account</b>. Or see <a href="/privacy/delete-account" style={link}>how to delete your account</a>.
         </Section>
 
         <Section title="How we use information">
