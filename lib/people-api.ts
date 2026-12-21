@@ -1,7 +1,7 @@
 /**
  * /api/sites/[id]/people — the property's people in Nexus (residents table, migration 246).
  * GET  ?type=&attention=1&q=    → { people, counts, last_sync }
- * GET  ?view=record&id=&days=     → { record } one person's access record (lib/person-record.ts)
+ * GET  ?view=record&person_id=&days=     → { record } one person's access record (lib/person-record.ts)
  * POST { action: 'sync' }                       → read Brivo now (never emails)
  * POST { action: 'import', people: CsvPerson[] } → CSV upload (never emails)
  * Invites (Phase 3, lib/people-invites.ts — the same sender the Manager portal will use):
@@ -37,7 +37,9 @@ export async function peopleGET(siteId: string, sp: URLSearchParams) {
   }
   // One person's full access record (Brivo status/groups/credentials, every door event, every access change).
   if (sp.get('view') === 'record') {
-    const id = String(sp.get('id') ?? '')
+    // Not 'id': on /api/sites/[id]/… Next.js mixes the route's own [id] into the query and the
+    // person id arrived empty (Dec 21 2026). Old 'id' still read as a fallback.
+    const id = String(sp.get('person_id') || sp.get('id') || '')
     try {
       const rec = await personRecord(siteId, id, { days: Number(sp.get('days')) || 90, to: sp.get('to') ?? undefined })
       return rec ? NextResponse.json({ record: rec }) : NextResponse.json({ error: `Person not found (id ${id || 'missing'}).` }, { status: 404 })

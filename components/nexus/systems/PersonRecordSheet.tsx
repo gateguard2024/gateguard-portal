@@ -38,7 +38,7 @@ export function PersonRecordSheet({ api, personId, name, onClose }: { api: strin
 
   const load = useCallback(async (d: number) => {
     setRec(null); setErr(null); setShow(50)
-    const r = await getJson(`${api}/people?view=record&id=${encodeURIComponent(personId)}&days=${d}`)
+    const r = await getJson(`${api}/people?view=record&person_id=${encodeURIComponent(personId)}&days=${d}`)
     if (r.ok) setRec(r.data.record); else setErr(r.data.error ?? 'Couldn’t load the record.')
   }, [api, personId])
   useEffect(() => { void load(days) }, [load, days])
