@@ -11,6 +11,7 @@
 
 import { createClient } from '@supabase/supabase-js'
 import { NextRequest }  from 'next/server'
+import { isOrgActive } from '@/lib/current-user'
 
 function serviceDb() {
   return createClient(
@@ -34,11 +35,15 @@ export async function isTechAuthed(req: NextRequest): Promise<boolean> {
   // 2. Per-tech code check
   const { data } = await serviceDb()
     .from('technicians')
-    .select('id')
+    .select('id, org_id')
     .eq('tech_code', code)
     .maybeSingle()
 
-  return !!data
+  if (!data) return false
+  // A tech who belongs to an inactive dealer can't sign in to /tech either.
+  const orgId = (data as { org_id?: string | null }).org_id
+  if (orgId && !(await isOrgActive(orgId))) return false
+  return true
 }
 
 /**

@@ -102,7 +102,8 @@ export async function GET() {
           .from('work_orders')
           .select('id, title, scheduled_date, scheduled_time, status, priority, org_id')
           .eq('scheduled_date', today)
-          .in('status', ['open', 'assigned', 'scheduled', 'in_progress']),
+          // Stuck jobs are still open work — hiding them made a stuck job look finished.
+          .in('status', ['open', 'assigned', 'scheduled', 'in_progress', 'stuck', 'procurement']),
         [] as Array<Record<string, any>>
       ),
       safe(

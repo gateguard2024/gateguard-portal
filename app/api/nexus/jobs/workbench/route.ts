@@ -73,12 +73,19 @@ export async function GET(req: NextRequest) {
   const today = new Date().toISOString().slice(0, 10)
 
   const myJobsSection = async () => {
-    if (!profileId) return []
+    // "Mine" = assigned to my login (assigned_to) OR to the technician record
+    // linked to my login (technicians.clerk_user_id → work_orders.assignee_id).
+    // Dispatch assigns jobs to technicians, so without the second half a tech
+    // who also has a portal login saw an empty My Jobs.
+    const { data: techRows } = await supabase.from('technicians').select('id').eq('clerk_user_id', user.id)
+    const techIds = ((techRows ?? []) as { id: string }[]).map(t => t.id)
+    const mine = [profileId ? `assigned_to.eq.${profileId}` : null, techIds.length ? `assignee_id.in.(${techIds.join(',')})` : null].filter(Boolean)
+    if (!mine.length) return []
     let query = supabase.from('work_orders').select(WO_CARD_SELECT)
     query = applyOrgScope(query, scope)
     return safe(
       query
-        .eq('assigned_to', profileId)
+        .or(mine.join(','))
         .not('status', 'in', '(completed,cancelled)')
         .order('due_date', { ascending: true, nullsFirst: false })
         .limit(20),

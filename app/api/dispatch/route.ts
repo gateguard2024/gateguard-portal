@@ -129,7 +129,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'customer_name is required' }, { status: 400 })
   }
 
-  const org_id = user.isCorporate ? (body.org_id ?? null) : (user.org_id ?? null)
+  let org_id = user.isCorporate ? (body.org_id ?? null) : (user.org_id ?? null)
+  // Corporate assigning a job to a dealer's tech: the job belongs to that tech's
+  // dealer. Left NULL it was invisible to the dealer doing the work (their
+  // screens are scoped by org_id) while still counting open for corporate.
+  if (user.isCorporate && !org_id && assignee_id) {
+    const { data: t } = await supabase.from('technicians').select('org_id').eq('id', assignee_id).maybeSingle()
+    org_id = (t as { org_id?: string | null } | null)?.org_id ?? null
+  }
 
   // ── assigned_to vs assignee_id — DIFFERENT TABLES. Do not conflate. ──────────
   //   work_orders.assigned_to → profiles(id)     (migration 001)

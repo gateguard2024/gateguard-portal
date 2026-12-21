@@ -1,4 +1,5 @@
 import { clerkClient, currentUser } from "@clerk/nextjs/server";
+import { createClient } from "@supabase/supabase-js";
 
 // ─── Org tiers that match the org_tier enum in Supabase ───────────────────────
 export type OrgTier =
@@ -87,11 +88,40 @@ const ANON_USER: PortalUser = {
 }
 const FALLBACK_USER = process.env.NODE_ENV === 'development' ? SYSTEM_USER : ANON_USER
 
+// ─── Inactive dealers get nothing ─────────────────────────────────────────────
+// A dealer marked inactive (organizations.is_active = false) loses all access:
+// its users are treated like an anonymous user on every request. Turning the
+// dealer off on its page also locks the logins in Clerk; this is the safety net
+// for dealers switched off any other way. Cached ~60s per org so it costs one
+// small read a minute, not one per request. If the read itself fails we let the
+// signed-in user through — a database hiccup must not lock out every dealer.
+const orgActiveCache = new Map<string, { active: boolean; at: number }>()
+export async function isOrgActive(orgId: string): Promise<boolean> {
+  const hit = orgActiveCache.get(orgId)
+  if (hit && Date.now() - hit.at < 60_000) return hit.active
+  try {
+    const { data, error } = await createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
+      .from('organizations').select('is_active').eq('id', orgId).maybeSingle()
+    if (error) return true
+    const active = (data as { is_active?: boolean | null } | null)?.is_active !== false
+    orgActiveCache.set(orgId, { active, at: Date.now() })
+    return active
+  } catch {
+    return true
+  }
+}
+
+async function gateInactiveOrg(u: PortalUser): Promise<PortalUser> {
+  if (u.isCorporate || !u.org_id) return u
+  if (await isOrgActive(u.org_id)) return u
+  return { ...ANON_USER, id: u.id, name: u.name, initials: u.initials, email: u.email }
+}
+
 export async function getCurrentUser(): Promise<PortalUser> {
   try {
     const user = await currentUser()
     if (!user) return FALLBACK_USER
-    return toPortalUser(user)
+    return await gateInactiveOrg(toPortalUser(user))
   } catch {
     return FALLBACK_USER
   }
@@ -106,7 +136,7 @@ export async function getUserById(clerkUserId: string): Promise<PortalUser | nul
   try {
     const clerk = await clerkClient()
     const user = await clerk.users.getUser(clerkUserId)
-    return user ? toPortalUser(user) : null
+    return user ? await gateInactiveOrg(toPortalUser(user)) : null
   } catch {
     return null
   }

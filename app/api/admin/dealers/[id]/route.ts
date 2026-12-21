@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { getCurrentUser } from '@/lib/current-user'
+import { clerkClient } from '@clerk/nextjs/server'
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -189,5 +190,36 @@ export async function PATCH(
     .single()
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json({ ok: true, org: data })
+
+  // Turning a dealer off locks its people out; turning it back on lets them in.
+  // Ban (not lock) — a ban is permanent until lifted and ends any open session.
+  // The org's users are the Clerk accounts whose publicMetadata.org_id is this org.
+  let logins: { changed: number; failed: string[] } | undefined
+  if (typeof body.is_active === 'boolean') {
+    logins = { changed: 0, failed: [] }
+    try {
+      const clerk = await clerkClient()
+      for (let offset = 0; offset < 5000; offset += 500) {
+        const res = await clerk.users.getUserList({ limit: 500, offset })
+        const page = res.data ?? []
+        for (const u of page) {
+          if ((u.publicMetadata as Record<string, unknown> | null)?.org_id !== id) continue
+          if (u.id === caller.id) continue
+          if (body.is_active ? !u.banned : u.banned) continue
+          try {
+            if (body.is_active) await clerk.users.unbanUser(u.id)
+            else await clerk.users.banUser(u.id)
+            logins.changed++
+          } catch {
+            logins.failed.push(u.emailAddresses[0]?.emailAddress ?? u.id)
+          }
+        }
+        if (page.length < 500) break
+      }
+    } catch (e) {
+      return NextResponse.json({ ok: true, org: data, logins, warning: `Dealer saved, but its logins could not be ${body.is_active ? 'unlocked' : 'locked'}: ${e instanceof Error ? e.message : 'Clerk error'}` })
+    }
+  }
+
+  return NextResponse.json({ ok: true, org: data, logins })
 }

@@ -66,7 +66,13 @@ export async function POST(req: NextRequest) {
   }
 
   // Auto-stamp org_id from the authenticated user
-  const org_id = user.isCorporate ? (body.org_id ?? null) : (user.org_id ?? null)
+  let org_id = user.isCorporate ? (body.org_id ?? null) : (user.org_id ?? null)
+  // Corporate assigning a job to a dealer's tech: the job belongs to that tech's
+  // dealer, or the dealer can't see the job they're doing (scoped by org_id).
+  if (user.isCorporate && !org_id && assignee_id) {
+    const { data: t } = await supabase.from('technicians').select('org_id').eq('id', assignee_id).maybeSingle()
+    org_id = (t as { org_id?: string | null } | null)?.org_id ?? null
+  }
   // assigned_to → profiles(id); assignee_id → technicians(id). DIFFERENT tables —
   // never write the same id to both or a tech id lands in the profiles-FK column
   // and Postgres 500s the insert. Resolve the tech to its portal profile so the
