@@ -92,9 +92,10 @@ export async function personRecord(siteId: string, personId: string, opts: { day
   const fromMs = toMs - days * DAY
   const fromIso = new Date(fromMs).toISOString(), toIso = new Date(toMs).toISOString()
 
-  const { data: p } = await db().from('residents')
+  const { data: p, error: pErr } = await db().from('residents')
     .select('id, first_name, last_name, email, phone, unit_number, person_type, source, active, starts_on, ends_on, first_seen_at, last_synced_at, brivo_user_id, invite_status')
     .eq('site_id', siteId).eq('id', personId).maybeSingle()
+  if (pErr) throw new Error(`Couldn’t read this person (${pErr.message}).`)
   if (!p) return null
   const email = p.email ? String(p.email).toLowerCase() : null
   const brivoId = p.brivo_user_id ? String(p.brivo_user_id) : null

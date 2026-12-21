@@ -37,8 +37,14 @@ export async function peopleGET(siteId: string, sp: URLSearchParams) {
   }
   // One person's full access record (Brivo status/groups/credentials, every door event, every access change).
   if (sp.get('view') === 'record') {
-    const rec = await personRecord(siteId, String(sp.get('id') ?? ''), { days: Number(sp.get('days')) || 90, to: sp.get('to') ?? undefined })
-    return rec ? NextResponse.json({ record: rec }) : NextResponse.json({ error: 'Person not found.' }, { status: 404 })
+    const id = String(sp.get('id') ?? '')
+    try {
+      const rec = await personRecord(siteId, id, { days: Number(sp.get('days')) || 90, to: sp.get('to') ?? undefined })
+      return rec ? NextResponse.json({ record: rec }) : NextResponse.json({ error: `Person not found (id ${id || 'missing'}).` }, { status: 404 })
+    } catch (e) {
+      console.error('[people record]', siteId, id, e)
+      return NextResponse.json({ error: e instanceof Error ? e.message : 'Couldn’t build the record.' }, { status: 500 })
+    }
   }
   if (sp.get('view') === 'invites') {
     return NextResponse.json({ settings: await getInviteSettings(siteId), log: await inviteLog(siteId), max_per_send: MAX_PER_SEND })
