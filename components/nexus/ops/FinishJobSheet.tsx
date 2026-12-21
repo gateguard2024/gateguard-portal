@@ -65,6 +65,9 @@ export function FinishJobSheet({ woId, title, onClose, onCompleted, complete, he
   const [parts, setParts] = useState<Part[]>([])
   const [busy, setBusy] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
+  // Which step the error came from — a time error shows under "Time on site",
+  // not at the bottom of the sheet where it was easy to miss.
+  const [errKey, setErrKey] = useState<string | null>(null)
   // add time
   const [arrive, setArrive] = useState('')
   const [leave, setLeave] = useState(toLocal(new Date()))
@@ -126,7 +129,7 @@ export function FinishJobSheet({ woId, title, onClose, onCompleted, complete, he
   }, [pName, pProduct, places.length, woId, h])
 
   async function call(key: string, url: string, init: RequestInit): Promise<boolean> {
-    setBusy(key); setErr(null)
+    setBusy(key); setErr(null); setErrKey(key)
     try {
       const r = await fetch(url, { ...init, headers: h })
       const d = await r.json().catch(() => ({}))
@@ -161,7 +164,7 @@ export function FinishJobSheet({ woId, title, onClose, onCompleted, complete, he
     return call('opening', `/api/maintenance/${woId}/closeout`, { method: 'POST', body: JSON.stringify({ opening: v }) })
   }
   async function doComplete(override?: string) {
-    setBusy('complete'); setErr(null)
+    setBusy('complete'); setErr(null); setErrKey('complete')
     const r = await complete(override)
     setBusy(null)
     if (r === true) { onCompleted?.(); onClose(); return }
@@ -183,6 +186,7 @@ export function FinishJobSheet({ woId, title, onClose, onCompleted, complete, he
   const remote = dv.resolution === 'remote_reset'
   const needCause = !!dv.visit_type && NEEDS_CAUSE.has(dv.visit_type)
   const detailsOk = !!dt && (!dt.required || dt.missing.length === 0)
+  const timeErr = !!errKey && (errKey === 'time' || /^(edit|stop|del)-/.test(errKey))
   const timeOk = remote ? Number(dv.remote_minutes) > 0 && !!st && st.time.running === 0 : !!st && st.time.entries > 0 && st.time.running === 0
   const partsOk = !!st && (st.parts.count > 0 || st.parts.none)
   const shownParts = parts.filter((p) => p.action !== 'returned')
@@ -255,12 +259,24 @@ export function FinishJobSheet({ woId, title, onClose, onCompleted, complete, he
             ))}
             <div style={{ borderTop: entries.length ? `1px solid ${LINE}` : undefined, paddingTop: entries.length ? 10 : 2, display: 'grid', gap: 8 }}>
               <div style={two}>
-                <label style={lbl}>Arrived<input type="datetime-local" aria-label="Arrived" value={arrive} onChange={(x) => setArrive(x.target.value)} style={inp} /></label>
+                <label style={lbl}>Arrived<input type="datetime-local" aria-label="Arrived" value={arrive} onChange={(x) => {
+                  const v = x.target.value
+                  setArrive(v)
+                  // Closing out an older job: "Left" defaulted to right now, so picking
+                  // last week's arrival made a 7-day visit and the save was refused.
+                  // Keep Left on the same day as Arrived (an hour later, never in the future).
+                  if (v) setLeave((l) => {
+                    const a = new Date(v), cur = l ? new Date(l) : null
+                    if (cur && !isNaN(cur.getTime()) && cur > a && cur.toDateString() === a.toDateString()) return l
+                    return toLocal(new Date(Math.min(a.getTime() + 3600_000, Date.now())))
+                  })
+                }} style={inp} /></label>
                 <label style={lbl}>Left<input type="datetime-local" aria-label="Left" value={leave} onChange={(x) => setLeave(x.target.value)} style={inp} /></label>
               </div>
               <button type="button" onClick={() => void addTime()} disabled={!arrive || !leave || busy === 'time'} style={{ ...primary, justifySelf: 'start', opacity: !arrive || !leave ? 0.5 : 1 }}>
                 {busy === 'time' ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />} {entries.length ? 'Add another visit' : 'Save time on site'}
               </button>
+              {err && timeErr && <div role="alert" style={{ fontSize: 13, color: RED }}>{err}</div>}
             </div>
           </section>}
 
@@ -342,7 +358,7 @@ export function FinishJobSheet({ woId, title, onClose, onCompleted, complete, he
             </section>
           )}
 
-          {err && <div role="alert" style={{ fontSize: 13, color: RED }}>{err}</div>}
+          {err && !timeErr && <div role="alert" style={{ fontSize: 13, color: RED }}>{err}</div>}
 
           {/* Complete */}
           <button type="button" onClick={() => void doComplete()} disabled={!st?.ok || busy === 'complete'}
